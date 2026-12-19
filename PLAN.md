@@ -64,12 +64,12 @@ Documentation checks do not verify the Rattle toolchain. Pass and merge the pinn
   - **Deliverables:** A documented HTTP subset with request and response limits, timeout behavior, and upstream constraints.
   - **Acceptance:** Review the subset, limits, proof constraints, and failure behavior against pinned upstream evidence. On the approved runner, compile and run the pinned upstream TCP loopback test with proofs enabled. The merged prerequisite workflow passes checksum validation, the upstream `cat` smoke, and `//tests/library/net:sockets_test` theorem/verdict checks.
 
-- [ ] **FANG-005: Implement a bounded HTTP exchange** — In progress
+- [x] **FANG-005: Implement a bounded HTTP exchange** — Done
   - **Objective:** Support a minimal HTTP request and response exchange.
   - **Scope:** Connection handling, request parsing, and response writing for the verified subset.
   - **Dependencies:** FANG-004.
   - **Deliverables:** A minimal runtime, documentation of protocol behavior and limits, and exchange and rejection tests.
-  - **Acceptance:** Remote Linux CI verifies successful exchanges and rejection of malformed or oversized input at the documented limits.
+  - **Acceptance:** On GitHub-hosted `ubuntu-24.04`, the proof-enabled pinned Rattle protocol and loopback targets pass, and documentation CI passes. The [exchange run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50554801370), [Rattle prerequisite run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50554801394), and [docs run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50554801373) passed for PR #5, merged as `0eff458c2d02fbb7e6e6fe998bc73b0f134114f4`.
 
 ### Phase 3: Routing and handlers
 

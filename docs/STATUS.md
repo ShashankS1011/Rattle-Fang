@@ -2,9 +2,9 @@
 
 ## Current state
 
-Fang is under development. The repository contains an in-progress [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), [loopback checks](../tests/exchange.rt), and a [pinned Linux workflow](../.github/workflows/exchange.yml).
+Fang is under development. Its first [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), and [loopback checks](../tests/exchange.rt) passed the pinned Linux workflow. Routing and handler support are in progress and await remote verification.
 
-- The exchange is undergoing remote verification and is not a supported application API.
+- The exchange is verified but is not a supported application API.
 - There are no examples or getting-started guide.
 - There is no installable Fang package.
 - There are no Fang releases.
@@ -16,9 +16,9 @@ Documentation validation is implemented. The [documentation validation workflow]
 
 ### Exchange verification scope
 
-The in-progress FANG-005 implementation accepts one bodyless origin-form GET per connection. It supports HTTP/1.0 or HTTP/1.1, a 2 KiB request line and 8 KiB head (including delimiters), at most 32 fields, and a 64 KiB response body ceiling. It validates Host authorities against a narrow DNS-style grammar, rejects ambiguous framing and malformed input, and preserves request-target bytes. Success uses the request version and fixed body `OK\n`; rejection uses fixed HTTP/1.0 400 with body `Bad Request\n` and never reflects input. Responses include exact `Content-Length` and `Connection: close`.
+The verified FANG-005 implementation accepts one bodyless origin-form GET per connection. It supports HTTP/1.0 or HTTP/1.1, a 2 KiB request line and 8 KiB head (including delimiters), at most 32 fields, and a 64 KiB response body ceiling. It validates Host authorities against a narrow DNS-style grammar, rejects ambiguous framing and malformed input, and preserves request-target bytes. Success uses the request version and fixed body `OK\n`; rejection uses fixed HTTP/1.0 400 with body `Bad Request\n` and never reflects input. Responses include exact `Content-Length` and `Connection: close`.
 
-The read and write budgets are five seconds each, measured from accept return and response preparation respectively. Neither bounds listener accept or handler execution. Incomplete EOF, timeout, and transport failure close the connection without a response; a write failure can leave a partial response. The exchange does not drain trailing bytes, so clients must not send a body or pipeline requests. These behaviors are under verification and are not deployment guarantees.
+The read and write budgets are five seconds each, measured from accept return and response preparation respectively. Neither bounds listener accept or future handler execution. Incomplete EOF, timeout, and transport failure close the connection without a response; a write failure can leave a partial response. The exchange does not drain trailing bytes, so clients must not send a body or pipeline requests. These behaviors passed the [remote exchange checks](https://github.com/hvckfy/Rattle-Fang/actions/runs/50554801370); they are not deployment guarantees.
 
 ### Checkout-based consumer verification
 
@@ -77,7 +77,7 @@ FANG-004 is complete. The selected upstream [`std::net` implementation](https://
 
 The [project plan](../PLAN.md) defines the sequence:
 
-- In progress: bounded HTTP exchange in Rattle (FANG-005).
+- Complete: bounded HTTP exchange in Rattle (FANG-005).
 - In progress: checkout-based consumer verification (FANG-006).
 - In progress: method-and-path routing and handler responses (FANG-007).
 - Planned: middleware and error handling.

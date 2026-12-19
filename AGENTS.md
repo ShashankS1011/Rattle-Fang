@@ -4,8 +4,8 @@ These rules apply to everyone and every tool working in this repository.
 
 ## 1. Project scope
 
-- Fang is a Planned lightweight, high-performance HTTP web framework for Rattle. Take inspiration from Gin's simplicity and developer experience, not its internals.
-- Production-quality open source is a goal, not a readiness claim. Fang has documentation and documentation checks. The upstream Rattle toolchain baseline does not build Fang. Do not imply that a framework implementation, public API, examples, package, release, or Fang build workflow exists.
+- Fang is a lightweight, high-performance HTTP web framework planned for Rattle. Take inspiration from Gin's simplicity and developer experience, not its internals.
+- Production-quality open source is a goal, not a readiness claim. Implement the framework incrementally according to [PLAN.md](PLAN.md). The upstream Rattle toolchain baseline does not build Fang; Fang-specific checks must name their targets explicitly. Distinguish implemented and verified behavior from planned work. Do not imply that a supported or stable public API, examples, installable package, release, or production-ready deployment exists unless the roadmap verifies it.
 - Follow explicit user requirements and verified repository facts. When instructions conflict or assumptions lack evidence, resolve them before proceeding. Use [PLAN.md](PLAN.md) as the canonical roadmap and [the docs index](docs/README.md) to find supporting documents.
 
 ## 2. Rattle
