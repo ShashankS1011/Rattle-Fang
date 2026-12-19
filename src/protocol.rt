@@ -66,25 +66,30 @@ fn ows(b: u8) -> bool {
     b == b' ' || b == b'\t'
 }
 
+fn trim_ows(mut value: &[u8]) -> &[u8] {
+    while !value.is_empty() && ows(value[0]) {
+        value = &value[1..];
+    }
+    while !value.is_empty() && ows(value[value.len() - 1]) {
+        value = &value[..value.len() - 1];
+    }
+    value
+}
+
 impl Fields {
     fn accept(&mut self, line: &[u8]) -> bool {
         let Some(colon) = line.iter().position(|b| *b == b':') else { return false };
         let name = &line[..colon];
-        let mut value = &line[colon + 1..];
+        let value = &line[colon + 1..];
         if name.is_empty() || !name.iter().all(|b| token(*b))
-            || !value.iter().all(|b| *b == b'\t' || (*b >= 32 && *b <= 126)) {
+            || !value.iter().all(|b| *b == b'\t' || (*b >= b' ' && *b <= b'~')) {
             return false;
         }
-        while !value.is_empty() && ows(value[0]) {
-            value = &value[1..];
-        }
-        while !value.is_empty() && ows(value[value.len() - 1]) {
-            value = &value[..value.len() - 1];
-        }
         if name.eq_ignore_ascii_case(b"host") {
-            if self.host || value.is_empty() { return false; }
+            if self.host || trim_ows(value).is_empty() { return false; }
             self.host = true;
         } else if name.eq_ignore_ascii_case(b"content-length") {
+            let value = trim_ows(value);
             if self.length || value.is_empty() || !value.iter().all(|b| *b == b'0') { return false; }
             self.length = true;
         } else if name.eq_ignore_ascii_case(b"transfer-encoding") || name.eq_ignore_ascii_case(b"expect")
@@ -186,6 +191,7 @@ fn raw_target_is_not_decoded_or_normalized() {
 fn invalid_request_lines() {
     let lines: &[&[u8]] = &[b"GET  / HTTP/1.0", b"GET /  HTTP/1.0", b"GET / HTTP/1.1 ",
         b"GET\t/ HTTP/1.0", b"POST / HTTP/1.0", b"GET / HTTP/2.0", b"GET * HTTP/1.0",
+        b"GET / http/1.0", b"GET / HTTP/01.1", b"GET / HTTP/1.10", b"GET / HTTP/1.1\t",
         b"GET http://x/ HTTP/1.0", b"GET /# HTTP/1.0", b"GET /% HTTP/1.0",
         b"GET /%0g HTTP/1.0", b"GET /\xff HTTP/1.0", b"GET /\\ HTTP/1.0"];
     for line in lines { assert!(request_line(line).is_none()); }
@@ -210,6 +216,29 @@ fn rejected_fields_and_framing() {
     assert!(matches!(parse(b"GET / HTTP/1.0\r\nHost:a\r\nHost:b\r\n\r\n"), Progress::Reject));
     assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:\t000 \r\n\r\n"),
         Progress::Complete(Version::V10, _)));
+}
+
+#[test]
+fn field_value_bytes() {
+    for byte in 0u8..=255 {
+        let mut fields = Fields::default();
+        let line = [b'X', b':', b'a', byte, b'z'];
+        assert_eq!(fields.accept(&line), byte == 9 || (byte >= 32 && byte < 127));
+    }
+    assert!(matches!(parse(b"GET / HTTP/1.1\r\nHost: \topaque host\t \r\nContent-Length: \t00 \t\r\n\r\n"),
+        Progress::Complete(Version::V11, _)));
+    assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:0 0\r\n\r\n"), Progress::Reject));
+    assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:0\t0\r\n\r\n"), Progress::Reject));
+}
+
+#[test]
+fn fixed_response_bytes() {
+    assert_eq!(response(Some(Version::V10)).unwrap().as_slice(),
+        b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Length: 3\r\n\r\nOK\n");
+    assert_eq!(response(Some(Version::V11)).unwrap().as_slice(),
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 3\r\n\r\nOK\n");
+    assert_eq!(response(None).unwrap().as_slice(),
+        b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n");
 }
 
 #[test]
