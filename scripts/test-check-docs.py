@@ -55,6 +55,7 @@ with tempfile.TemporaryDirectory() as directory:
         ("Example ``open\n[Ignore](inner.md) `\nclose`` [Next](after.md)", "no tracked file after.md"),
         ("Example `open\n\n[Next](after.md) literal `", "no tracked file after.md"),
         ("Unmatched `\n***\n[Next](after-break.md) `", "no tracked file after-break.md"),
+        ("Heading `\n====\n[Next](after-heading.md) `", "no tracked file after-heading.md"),
         ("Unmatched `\n---\n[Next](after-break.md) `", "no tracked file after-break.md"),
         ("Unmatched `\n___\n[Next](after-break.md) `", "no tracked file after-break.md"),
         ("Unmatched `\n  * * * *\n[Next](after-break.md) `", "no tracked file after-break.md"),
