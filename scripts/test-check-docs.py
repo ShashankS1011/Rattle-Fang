@@ -23,20 +23,25 @@ with tempfile.TemporaryDirectory() as directory:
     page.touch()
     subprocess.run(["git", "add", "Guide.md", "Guide(v2).md", "README.md"], cwd=root, check=True)
     for link, diagnostic in [
-        ("Guide.md#getting-started", None),
-        ("guide.md#getting-started", "no tracked file guide.md"),
-        ("Guide.md#Getting-Started", "missing heading Guide.md#Getting-Started"),
-        ("Guide.md#example-only", "missing heading Guide.md#example-only"),
-        ("Guide(v2).md#reference", None),
-        ("Guide(v2).md#absent", "missing heading Guide(v2).md#absent"),
-        ('Guide(v2).md#reference "Guide"', None),
-        ('Missing(v2).md "Guide"', "no tracked file Missing(v2).md"),
-        (' Missing(v2).md "Guide"', "no tracked file Missing(v2).md"),
-        ("after-fence.md", "no tracked file after-fence.md"),
+        ("[Guide](Guide.md#getting-started)", None),
+        ("[Guide](guide.md#getting-started)", "no tracked file guide.md"),
+        ("[Guide](Guide.md#Getting-Started)", "missing heading Guide.md#Getting-Started"),
+        ("[Guide](Guide.md#example-only)", "missing heading Guide.md#example-only"),
+        ("[Guide](Guide(v2).md#reference)", None),
+        ("[Guide](Guide(v2).md#absent)", "missing heading Guide(v2).md#absent"),
+        ('[Guide](Guide(v2).md#reference "Guide")', None),
+        ('[Guide](Missing(v2).md "Guide")', "no tracked file Missing(v2).md"),
+        ('[Guide]( Missing(v2).md "Guide")', "no tracked file Missing(v2).md"),
+        ("[Guide](after-fence.md)", "no tracked file after-fence.md"),
+        ("[See [draft]](missing.md)", "no tracked file missing.md"),
+        ('[Guide](Guide.md "See [draft](missing.md)")', None),
+        (r"[See \] draft](missing.md)", "no tracked file missing.md"),
+        (r"\[draft](missing.md)", None),
+        ('[Guide](Guide.md "See [draft](ignore.md)") [Next](missing.md)', "no tracked file missing.md"),
     ]:
         page.write_text(
             "- ```md\n  > [Ignore](inside-fence.md)\n  ```\n\n"
-            f"[Guide]({link})\n",
+            f"{link}\n",
             encoding="utf-8",
         )
         result = subprocess.run(

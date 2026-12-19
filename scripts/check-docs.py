@@ -10,23 +10,43 @@ from urllib.parse import unquote, urlsplit
 LINK_END = re.compile(r'''[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))?[ \t]*\)''')
 
 
+def link_target(line, start):
+    while start < len(line) and line[start] in " \t":
+        start += 1
+    depth = 1
+    for index in range(start, len(line)):
+        char = line[index]
+        if char.isspace():
+            end = LINK_END.match(line, index)
+            if depth == 1 and end:
+                return line[start:index], end.end()
+            break
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return line[start:index], index + 1
+    return None
+
+
 def destinations(line):
-    for label in re.finditer(r"\[[^\]]*\]\([ \t]*", line):
-        start = label.end()
-        depth = 1
-        for index in range(start, len(line)):
-            char = line[index]
-            if char.isspace():
-                if depth == 1 and LINK_END.match(line, index):
-                    yield line[start:index]
-                break
-            if char == "(":
-                depth += 1
-            elif char == ")":
-                depth -= 1
-                if depth == 0:
-                    yield line[start:index]
-                    break
+    depth = 0
+    index = 0
+    while index < len(line):
+        char = line[index]
+        index += 1
+        if char == "\\":
+            index += 1
+        elif char == "[":
+            depth += 1
+        elif char == "]" and depth:
+            depth -= 1
+            if line.startswith("(", index):
+                target = link_target(line, index + 1)
+                if target:
+                    destination, index = target
+                    yield destination
 
 
 def prose(lines):
