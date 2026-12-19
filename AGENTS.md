@@ -5,7 +5,7 @@ These rules apply to everyone and every tool working in this repository.
 ## 1. Project scope
 
 - Fang is a Planned lightweight, high-performance HTTP web framework for Rattle. Take inspiration from Gin's simplicity and developer experience, not its internals.
-- Production-quality open source is a goal, not a readiness claim. Fang currently has only documentation. Do not imply that code, a public API, examples, a package, a release, or CI exists.
+- Production-quality open source is a goal, not a readiness claim. Fang has documentation and documentation checks. Do not imply that a framework implementation, public API, examples, package, release, or Rattle build workflow exists.
 - Follow explicit user requirements and verified repository facts. When instructions conflict or assumptions lack evidence, resolve them before proceeding. Use [PLAN.md](PLAN.md) as the canonical roadmap and [the docs index](docs/README.md) to find supporting documents.
 
 ## 2. Rattle
@@ -71,7 +71,7 @@ These rules apply to everyone and every tool working in this repository.
 
 - Perform all compilation, testing, formatting, linting, benchmarking, automated documentation validation, packaging, and release work on approved remote Linux CI runners only.
 - On a Mac, only edit, inspect, or perform Git operations. Do not use macOS CI runners, hosted or self-hosted.
-- CI is Planned and no workflow exists. Complete the Phase 1 baseline in the [project plan](PLAN.md) before adding Fang source or build configuration. Pin versions where supported, make workflows reproducible, minimize permissions, and protect secrets.
+- Documentation CI uses a standard GitHub-hosted Linux runner. It does not establish Rattle toolchain compatibility. Complete the Phase 1 baseline in the [project plan](PLAN.md) before adding Fang source or build configuration. Pin versions where supported, make workflows reproducible, minimize permissions, and protect secrets.
 - Do not bypass failures. Report which checks ran and their actual remote results. Disclose unavailable or unrun checks without claiming success.
 
 ## 13. Workflow and review

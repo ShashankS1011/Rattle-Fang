@@ -31,6 +31,15 @@ The minimum viable product is Planned. It is the smallest Fang release with whic
 
 Complete this phase before adding any Fang source or build configuration. The baseline workflow must not depend on either.
 
+- [ ] **FANG-011: Validate repository documentation on Linux** — In progress
+  - **Objective:** Catch broken documentation links before merge.
+  - **Scope:** Documentation checks only, on a standard GitHub-hosted Linux runner.
+  - **Dependencies:** FANG-001.
+  - **Deliverables:** A read-only [workflow](.github/workflows/docs.yml), a dependency-free Markdown checker, and [contributor instructions](CONTRIBUTING.md).
+  - **Acceptance:** GitHub Actions passes the documentation checks on Linux x64. Review confirms exact-case relative paths and heading fragments are checked without fetching external links. Merge after independent review.
+
+The documentation runner does not satisfy the Rattle toolchain baseline. Confirm sufficient approved build capacity and pass the pinned toolchain smoke check before starting Fang source.
+
 - [ ] **FANG-002: Confirm the runner and Rattle revision** — Planned
   - **Objective:** Establish a verified basis for the baseline workflow.
   - **Scope:** Obtain approval for a remote Linux runner environment and select a supported upstream Rattle revision.
