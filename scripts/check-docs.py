@@ -7,6 +7,23 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 
+def destinations(line):
+    for label in re.finditer(r"\[[^\]]*\]\(", line):
+        start = label.end()
+        depth = 1
+        for index in range(start, len(line)):
+            char = line[index]
+            if char.isspace():
+                break
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    yield line[start:index]
+                    break
+
+
 def main():
     tracked = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
     files = set(tracked) - {""}
@@ -24,9 +41,18 @@ def main():
         text = path.read_text(encoding="utf-8")
         if not text.endswith("\n"):
             errors.append(f"{name}: missing final newline")
+        fence = ""
         for number, line in enumerate(text.splitlines(), 1):
             if line.rstrip() != line:
                 errors.append(f"{name}:{number}: trailing whitespace")
+            marker = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
+            if fence:
+                if marker and marker[1].startswith(fence) and not marker[2].strip():
+                    fence = ""
+                continue
+            if marker and (marker[1][0] == "~" or "`" not in marker[2]):
+                fence = marker[1]
+                continue
             heading = re.fullmatch(r"#{1,6}\s+(.+)", line)
             if heading:
                 slug = re.sub(r"[^\w -]", "", heading[1].lower()).replace(" ", "-")
@@ -36,8 +62,8 @@ def main():
                     suffix += 1
                     anchor = f"{slug}-{suffix}"
                 anchors.add(anchor)
-            for match in re.finditer(r"\[[^\]\n]*\]\(([^()\s]+)\)", line):
-                url = urlsplit(match[1])
+            for destination in destinations(line):
+                url = urlsplit(destination)
                 if not url.scheme and not url.netloc:
                     links.append((name, number, url))
 

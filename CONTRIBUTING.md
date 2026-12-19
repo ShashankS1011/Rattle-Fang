@@ -2,7 +2,7 @@
 
 Follow the [project standards](AGENTS.md). Write code and documentation in English. The [project plan](PLAN.md#phase-1-remote-linux-ci-baseline) defines the work that must precede the Fang implementation.
 
-The [documentation workflow](.github/workflows/docs.yml) runs on pull requests and pushes to `master` using GitHub-hosted `ubuntu-24.04`. In tracked Markdown, use inline relative links to exact-case tracked file paths and plain ATX headings for fragment targets. The checker validates these links, final newlines, and trailing whitespace. It does not fetch external links, parse all Markdown syntax, or run the Rattle toolchain.
+The [documentation workflow](.github/workflows/docs.yml) runs on pull requests and pushes to `master` using GitHub-hosted `ubuntu-24.04`. In tracked Markdown, use single-line inline links to exact-case tracked file paths and plain ATX headings for fragment targets. Link destinations may contain balanced parentheses. The checker ignores headings and links inside fenced code blocks. It also checks final newlines and trailing whitespace. It does not fetch external links, parse all Markdown syntax, or run the Rattle toolchain.
 
 ## Prepare a change
 

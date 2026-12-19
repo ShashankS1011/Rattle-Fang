@@ -10,14 +10,22 @@ checker = Path(__file__).with_name("check-docs.py").resolve()
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    (root / "Guide.md").write_text("# Getting started\n", encoding="utf-8")
+    (root / "Guide.md").write_text(
+        "````md\n```\n# Example only\n[Ignore](missing.md)\n````\n"
+        "~~~\n[Ignore](another-missing.md)\n~~~\n# Getting started\n",
+        encoding="utf-8",
+    )
+    (root / "Guide(v2).md").write_text("# Reference\n", encoding="utf-8")
     page = root / "README.md"
     page.touch()
-    subprocess.run(["git", "add", "Guide.md", "README.md"], cwd=root, check=True)
+    subprocess.run(["git", "add", "Guide.md", "Guide(v2).md", "README.md"], cwd=root, check=True)
     for link, diagnostic in [
         ("Guide.md#getting-started", None),
         ("guide.md#getting-started", "no tracked file guide.md"),
         ("Guide.md#Getting-Started", "missing heading Guide.md#Getting-Started"),
+        ("Guide.md#example-only", "missing heading Guide.md#example-only"),
+        ("Guide(v2).md#reference", None),
+        ("Guide(v2).md#absent", "missing heading Guide(v2).md#absent"),
     ]:
         page.write_text(f"[Guide]({link})\n", encoding="utf-8")
         result = subprocess.run(

@@ -13,7 +13,7 @@ Fang is Planned, not implemented. The repository contains documentation and a [d
 
 Upstream [Rattle](https://github.com/anthropics/rattle) is a research preview and warns against using it for production use cases.
 
-Documentation checks use the standard GitHub-hosted `ubuntu-24.04` runner. Its [published capacity](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) is below the estimated requirements for the candidate Rattle build. A capable approved runner and a passing Rattle toolchain smoke check are still required.
+Documentation checks use the standard GitHub-hosted `ubuntu-24.04` runner. This runner has not been validated for the Rattle toolchain. FANG-002 establishes runner suitability for the selected Rattle revision. FANG-003 requires a passing toolchain smoke check.
 
 ## Completed
 
