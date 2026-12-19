@@ -20,6 +20,22 @@ The in-progress FANG-005 implementation accepts one bodyless origin-form GET per
 
 The read and write budgets are five seconds each, measured from accept return and response preparation respectively. Neither bounds listener accept or future handler execution. Incomplete EOF, timeout, and transport failure close the connection without a response; a write failure can leave a partial response. The exchange does not drain trailing bytes, so clients must not send a body or pipeline requests. These behaviors are under verification and are not deployment guarantees.
 
+### Checkout-based consumer verification
+
+FANG-006 is in progress. The [consumer fixture](../tests/consumer/MODULE.bazel) is a separate Bazel root module inside the Fang checkout. It declares `fang` and `rattle` dependencies and resolves `fang` to the checkout through `local_path_override` at `../..`, relative to the consumer root. For a project outside the Fang checkout, set the override path to the Fang checkout instead. The [consumer target](../tests/consumer/BUILD.bazel) depends on `@fang//:fang` and `@rattle//library/std`.
+
+The [consumer CI job](../.github/workflows/exchange.yml) uses the [pinned Rattle setup](#rattle-baseline) on GitHub-hosted `ubuntu-24.04`. The setup provides `RATTLE_WORKSPACE`, the absolute path to the pinned checkout's `rattle/` module with the verified prebuilt compiler. From the Fang checkout, the build steps are:
+
+```sh
+cd tests/consumer
+bazel --version # Must report bazel 9.3.1.
+bazel build --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false //:consumer
+test -f bazel-bin/consumer
+test -x bazel-bin/consumer
+```
+
+The override supplies Rattle to both the consumer and Fang; neither Fang nor Rattle needs a registry entry. Bazel may still fetch upstream build dependencies. CI builds with proofs enabled and checks the executable without running it. The [consumer source](../tests/consumer/src/main.rt) binds an IPv4 loopback listener on an ephemeral port and calls `fang::serve_one`, which waits for a connection. This check covers dependency resolution and building, not HTTP runtime behavior, installation, or API stability.
+
 ## Rattle baseline
 
 The [pinned upstream README](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md) lists x86-64 Linux, AVX2, 16 GiB of RAM, about 10 GB of disk, network access, GCC, and Bazelisk as prerequisites for getting started. The 32 GiB requirement and the four-to-six-hour estimate on 12 cores describe building the compiler from source, not running the prebuilt compiler. The baseline compile and run have passed on standard GitHub-hosted `ubuntu-24.04`.
@@ -52,6 +68,7 @@ FANG-004 is complete. The selected upstream [`std::net` implementation](https://
 The [project plan](../PLAN.md) defines the sequence:
 
 - In progress: bounded HTTP exchange in Rattle (FANG-005).
+- In progress: checkout-based consumer verification (FANG-006).
 - Planned: routing, handlers, middleware, and error handling.
 - Planned: examples, a getting-started guide, and a reproducible release.
 

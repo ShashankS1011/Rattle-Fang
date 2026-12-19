@@ -1,0 +1,9 @@
+#![dialect(Rust)]
+
+use std::io;
+use std::net::TcpListener;
+
+fn main() -> io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    fang::serve_one(&listener)
+}
