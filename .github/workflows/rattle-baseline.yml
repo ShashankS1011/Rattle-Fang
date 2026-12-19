@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   smoke:
-    name: Compile and run upstream cat
+    name: Verify the Rattle runtime prerequisites
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -28,3 +28,7 @@ jobs:
             echo '::error::Expected an exact hello line on standard output from the smoke program.'
             exit 1
           fi
+      - name: Verify upstream TCP loopback behavior
+        run: |
+          cd "$RATTLE_WORKSPACE"
+          bazel test //tests/library/net:sockets_test
