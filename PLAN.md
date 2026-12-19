@@ -31,7 +31,7 @@ The minimum viable product is Planned. It is the smallest Fang release with whic
 
 Complete this phase before adding any Fang source or build configuration. The baseline workflow must not depend on either.
 
-- [ ] **FANG-011: Validate repository documentation on Linux** — In progress
+- [x] **FANG-011: Validate repository documentation on Linux** — Done
   - **Objective:** Catch broken documentation links before merge.
   - **Scope:** Documentation checks only, on a standard GitHub-hosted Linux runner.
   - **Dependencies:** FANG-001.
