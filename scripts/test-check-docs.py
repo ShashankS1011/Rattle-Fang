@@ -19,9 +19,10 @@ with tempfile.TemporaryDirectory() as directory:
         encoding="utf-8",
     )
     (root / "Guide(v2).md").write_text("# Reference\n", encoding="utf-8")
+    (root / "Guide notes.md").write_text("# Notes\n", encoding="utf-8")
     page = root / "README.md"
     page.touch()
-    subprocess.run(["git", "add", "Guide.md", "Guide(v2).md", "README.md"], cwd=root, check=True)
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
     for link, diagnostic in [
         ("[Guide](Guide.md#getting-started)", None),
         ("[Guide](guide.md#getting-started)", "no tracked file guide.md"),
@@ -47,6 +48,12 @@ with tempfile.TemporaryDirectory() as directory:
         (r"[Guide](Guide\(v2\).md#absent)", "missing heading Guide(v2).md#absent"),
         (r"[Guide](missing\).md)", "no tracked file missing).md"),
         (r"[Guide](Guide.md#getting\-started)", None),
+        ("[Guide](<Guide.md>)", None),
+        ("[Guide](<Guide notes.md>)", None),
+        ('[Guide](<Missing guide.md> "Guide")', "no tracked file Missing guide.md"),
+        (r"[Guide](<Missing \> guide.md>)", "no tracked file Missing > guide.md"),
+        ("Example ``open\n[Ignore](inner.md) `\nclose`` [Next](after.md)", "no tracked file after.md"),
+        ("Example `open\n\n[Next](after.md) literal `", "no tracked file after.md"),
     ]:
         page.write_text(
             "- ```md\n  > [Ignore](inside-fence.md)\n  ```\n\n"
@@ -56,8 +63,9 @@ with tempfile.TemporaryDirectory() as directory:
         result = subprocess.run(
             [sys.executable, "-I", checker], cwd=root, text=True, capture_output=True
         )
+        last_line = 4 + len(link.splitlines())
         if diagnostic is None:
             result.check_returncode()
-        elif result.returncode != 1 or result.stderr.strip() != f"README.md:5: {diagnostic}":
+        elif result.returncode != 1 or result.stderr.strip() != f"README.md:{last_line}: {diagnostic}":
             raise SystemExit(f"Unexpected result for {link}: {result}")
         print(f"PASS {link!r}: {diagnostic or 'valid'}")
