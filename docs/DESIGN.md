@@ -2,7 +2,7 @@
 
 ## Status
 
-Fang has no implementation. This document describes Planned capabilities and design constraints, not a public API. The [project plan](../PLAN.md) defines scope and dependencies.
+This document describes design constraints and Planned capabilities, not a public API. The [project plan](../PLAN.md) defines scope and dependencies.
 
 ## Purpose (Planned)
 

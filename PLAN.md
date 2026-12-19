@@ -64,7 +64,7 @@ Documentation checks do not verify the Rattle toolchain. Pass and merge the pinn
   - **Deliverables:** A documented HTTP subset with resource limits and upstream constraints.
   - **Acceptance:** Review the subset, limits, and constraints against upstream evidence. Verify any executable capability checks used as evidence in remote Linux CI.
 
-- [ ] **FANG-005: Implement a bounded HTTP exchange** — Planned
+- [ ] **FANG-005: Implement a bounded HTTP exchange** — In progress
   - **Objective:** Support a minimal HTTP request and response exchange.
   - **Scope:** Connection handling, request parsing, and response writing for the verified subset.
   - **Dependencies:** FANG-004.

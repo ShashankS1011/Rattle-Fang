@@ -1,0 +1,74 @@
+#![dialect(Rust)]
+
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::time::Duration;
+
+const OK: &[u8] = b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Length: 3\r\n\r\nOK\n";
+const BAD: &[u8] = b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n";
+
+fn check(request: &[u8], expected: &[u8]) -> io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut client = TcpStream::connect(listener.local_addr()?)?;
+    client.set_write_timeout(Some(Duration::from_secs(5)))?;
+    client.set_read_timeout(Some(Duration::from_secs(5)))?;
+    client.write_all(request)?;
+    client.shutdown(Shutdown::Write)?;
+    fang::serve_one(&listener)?;
+    let mut received = Vec::new();
+    client.read_to_end(&mut received)?;
+    assert_eq!(received.as_slice(), expected);
+    Ok(())
+}
+
+fn successful_exchange() -> io::Result<()> {
+    check(b"GET /raw%2fpath?x=/?? HTTP/1.1\r\nhOSt:\tx \r\n\r\nignored",
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 3\r\n\r\nOK\n")
+}
+
+fn rejected_exchange() -> io::Result<()> {
+    check(b"POST / HTTP/1.0\r\n\r\n", BAD)?;
+    check(b"GET / HTTP/1.1\r\n\r\n", BAD)?;
+    check(b"GET / HTTP/1.0\r\nContent-Length: 1\r\n\r\n", BAD)?;
+    check(b"GET / HTTP/1.0\r\nX: incomplete", b"")
+}
+
+fn stalled_head_closes_without_response() -> io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut client = TcpStream::connect(listener.local_addr()?)?;
+    client.write_all(b"GET /")?;
+    fang::serve_one(&listener)?;
+    client.set_read_timeout(Some(Duration::from_secs(5)))?;
+    assert_eq!(client.read(&mut [0; 1])?, 0);
+    Ok(())
+}
+
+fn size_boundaries() -> io::Result<()> {
+    for extra in [0, 1] {
+        let expected = if extra == 0 { OK } else { BAD };
+        let mut line = b"GET /".to_vec();
+        let suffix = b" HTTP/1.0\r\n";
+        line.resize(2048 + extra - suffix.len(), b'a');
+        line.extend_from_slice(suffix);
+        line.extend_from_slice(b"\r\n");
+        check(&line, expected)?;
+
+        let mut head = b"GET / HTTP/1.0\r\nX:".to_vec();
+        head.resize(8192 + extra - 4, b'a');
+        head.extend_from_slice(b"\r\n\r\n");
+        check(&head, expected)?;
+
+        let mut fields = b"GET / HTTP/1.0\r\n".to_vec();
+        for _ in 0..32 + extra { fields.extend_from_slice(b"X:\r\n"); }
+        fields.extend_from_slice(b"\r\n");
+        check(&fields, expected)?;
+    }
+    Ok(())
+}
+
+fn main() -> io::Result<()> {
+    successful_exchange()?;
+    rejected_exchange()?;
+    stalled_head_closes_without_response()?;
+    size_boundaries()
+}

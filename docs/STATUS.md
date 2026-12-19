@@ -2,18 +2,23 @@
 
 ## Current state
 
-Fang is Planned, not implemented. The repository contains documentation and an implemented [documentation validation workflow](../.github/workflows/docs.yml) that checks documentation on Linux.
+The framework is Planned. The repository contains [exchange source](../src/lib.rt), a [parser and serializer](../src/protocol.rt), and [loopback checks](../tests/exchange.rt). The [exchange workflow](../.github/workflows/exchange.yml) names the protocol and loopback targets explicitly.
 
-- There is no Fang source code.
-- There is no Fang public API or runtime.
+- The exchange is in progress; it is not a supported application API.
 - There are no examples or getting-started guide.
-- There is no Fang build configuration or installable package.
+- There is no installable Fang package.
 - There are no Fang releases.
 - Fang is not usable or deployable.
 
 Upstream [Rattle](https://github.com/anthropics/rattle) is a research preview and warns against using it for production use cases.
 
 Documentation validation is implemented. The [documentation validation workflow](../.github/workflows/docs.yml) runs on pull requests and pushes to `master` using the standard GitHub-hosted `ubuntu-24.04` runner. It runs the [path and fragment fixtures](../scripts/test-check-docs.py) and the [Markdown checker](../scripts/check-docs.py), which verifies exact-case repository links, heading fragments, final newlines, and trailing whitespace without fetching external links. It does not run the Rattle toolchain.
+
+### Exchange verification scope
+
+FANG-005 targets one bodyless origin-form GET per connection. Its acceptance criteria are HTTP/1.0 or HTTP/1.1, a 2 KiB request line and 8 KiB head (both including delimiters), at most 32 fields, and a 64 KiB response body ceiling. Success uses the request version; rejection uses a fixed HTTP/1.0 400 without echoing input. Neither outcome permits a second response on the connection.
+
+The read and write budgets are five seconds each, measured from acceptance and response preparation respectively. Neither bounds listener accept. Incomplete EOF and read failure must close the connection without a response; a write failure can leave a partial response. These are verification targets, not deployment guarantees.
 
 ## Rattle baseline
 
@@ -42,7 +47,7 @@ The [baseline run](https://github.com/hvckfy/Rattle-Fang/actions/runs/5054625528
 The [project plan](../PLAN.md) defines the sequence:
 
 - In progress: runner selection and Rattle toolchain CI baseline (FANG-002 and FANG-003).
-- Planned: core HTTP runtime implemented in Rattle.
+- In progress: bounded HTTP exchange in Rattle.
 - Planned: routing, handlers, middleware, and error handling.
 - Planned: examples, a getting-started guide, and a reproducible release.
 

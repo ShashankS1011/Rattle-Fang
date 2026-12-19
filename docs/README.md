@@ -1,6 +1,6 @@
 # Fang documentation
 
-Fang has no implementation. These documents describe what the repository contains, how the project operates, and what work is Planned.
+The bounded HTTP exchange is in progress. These documents describe what the repository contains, how the project operates, and what work is Planned.
 
 ## Index
 
