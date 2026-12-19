@@ -22,7 +22,14 @@ Planned: build a lightweight, high-performance HTTP web framework for Rattle. Ta
 
 The first runtime is planned to use blocking `std::net` TCP sockets and process accepted connections serially. The selected upstream revision has no asynchronous network runtime; accept can block while idle, and the initial server will not promise concurrent handling, cancellation, or graceful shutdown. Socket operations and socket drops require unconfined code. The baseline workflow runs the pinned upstream TCP loopback test as a toolchain capability check; it does not establish HTTP behavior or resource bounds.
 
-The planned initial HTTP scope is one request per connection, a bounded request head with no non-empty body, and one bounded response followed by connection close. The parser and exchange must enforce request-line, total-header, field-count, and response-body limits, plus absolute read/write deadlines; socket-call timeouts alone do not bound slow trickle input. Exact syntax, status mapping, limits, and error behavior remain subject to executable implementation tests and must be documented as implemented only after those checks pass. No HTTP behavior is implemented yet.
+The planned initial HTTP subset is one `GET` request per connection using HTTP/1.0 or HTTP/1.1 and an origin-form target. The server preserves the target without decoding or normalization and never maps it to a filesystem path. It accepts a bounded request head and no non-empty body; it sends one bounded response with `Content-Length` and `Connection: close`.
+
+- The request line is at most 2 KiB including CRLF; the entire request head is at most 8 KiB including delimiters and contains at most 32 fields.
+- The response body is at most 64 KiB.
+- Request-head reads and response writes each have a separate five-second absolute deadline, checked against a monotonic clock across all partial I/O. These deadlines do not cover accept or handler execution. Per-call socket timeouts alone do not bound slow trickle input.
+- Reject malformed request lines and fields, unsupported transfer framing, and nonzero request bodies. On timeout or transport failure, close the connection; malformed-request responses use fixed text and never reflect input bytes.
+
+Exact syntax and status mapping remain subject to executable implementation tests and must be documented as implemented only after those checks pass. These are planned limits, not implemented behavior or production-readiness claims. No HTTP behavior is implemented yet.
 
 ### Routing and handlers (Planned)
 

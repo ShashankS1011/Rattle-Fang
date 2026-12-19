@@ -32,7 +32,7 @@ The [baseline run](https://github.com/hvckfy/Rattle-Fang/actions/runs/5054739995
 
 ## HTTP runtime prerequisites
 
-FANG-004 is in progress. The selected upstream [`std::net` implementation](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/third_party/rust/std/src/net/tcp.rt) includes blocking TCP listener/stream APIs, and its [socket options](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/third_party/rust/std/src/net/socket/options.rt) include per-call timeouts. Its [network test target](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/library/net/BUILD.bazel) is marked for loopback; the workflow names it explicitly and the default `program_test` configuration checks proofs. This is a prerequisite check only: it does not test Fang's parser, absolute deadlines, request limits, or response behavior. Rattle's [guide](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/GUIDE.md) documents unconfined I/O and warns that verified programs can still block, run forever, or exceed resource bounds; Fang must enforce protocol limits explicitly.
+FANG-004 is in progress; its CI check passes and PR #4 is awaiting merge. The selected upstream [`std::net` implementation](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/third_party/rust/std/src/net/tcp.rt) includes blocking TCP listener/stream APIs, and its [socket options](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/third_party/rust/std/src/net/socket/options.rt) include per-call timeouts. Its [network test target](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/library/net/BUILD.bazel) is marked for loopback; the workflow names it explicitly and the default `program_test` configuration checks proofs. The [FANG-004 run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50549548378) passed on `ubuntu-24.04`: the pinned installer verified both hashes, the upstream `cat` smoke passed, and the loopback target compiled with theorem and verdict checks and passed. This is a prerequisite check only: it does not test Fang's parser, absolute deadlines, request limits, or response behavior. The [planned HTTP limits](DESIGN.md#core-http-runtime-planned) are design decisions for FANG-005, not implemented behavior. Rattle's [guide](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/GUIDE.md) documents unconfined I/O and warns that verified programs can still block, run forever, or exceed resource bounds; Fang must enforce protocol limits explicitly.
 
 ## Completed
 
@@ -45,8 +45,7 @@ FANG-004 is in progress. The selected upstream [`std::net` implementation](https
 
 The [project plan](../PLAN.md) defines the sequence:
 
-- In progress: HTTP runtime prerequisites and loopback verification (FANG-004).
-- Planned: core HTTP runtime implemented in Rattle.
+- Planned: bounded core HTTP runtime in Rattle (FANG-005).
 - Planned: routing, handlers, middleware, and error handling.
 - Planned: examples, a getting-started guide, and a reproducible release.
 
