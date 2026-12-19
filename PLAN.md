@@ -62,7 +62,7 @@ Documentation checks do not verify the Rattle toolchain. Pass and merge the pinn
   - **Scope:** Verify networking and runtime behavior against the selected Rattle revision.
   - **Dependencies:** FANG-003.
   - **Deliverables:** A documented HTTP subset with request and response limits, timeout behavior, and upstream constraints.
-  - **Acceptance:** Review the subset, limits, proof constraints, and failure behavior against pinned upstream evidence. On the approved runner, compile and run the pinned upstream TCP loopback test with proofs enabled. The [Rattle prerequisite run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50549548378) passes on the current PR head: the installer verifies both pinned hashes, the `cat` smoke passes, and `//tests/library/net:sockets_test` compiles with theorem/verdict checks and passes. Document remaining runtime limitations; mark Done after the verified change merges.
+  - **Acceptance:** Review the subset, limits, proof constraints, and failure behavior against pinned upstream evidence. On the approved runner, compile and run the pinned upstream TCP loopback test with proofs enabled. The [Rattle prerequisite run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50549548378) passed on PR head `f4e6d20`: the installer verified both pinned hashes, the `cat` smoke passed, and `//tests/library/net:sockets_test` compiled with theorem/verdict checks and passed. Document remaining runtime limitations; mark Done after the verified change merges.
 
 - [ ] **FANG-005: Implement a bounded HTTP exchange** — Planned
   - **Objective:** Support a minimal HTTP request and response exchange.
