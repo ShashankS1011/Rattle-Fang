@@ -1,7 +1,52 @@
-const LINE_LIMIT: usize = 2048;
+pub(super) const LINE_LIMIT: usize = 2048;
 const HEAD_LIMIT: usize = 8192;
 const HEADER_LIMIT: usize = 32;
 const BODY_LIMIT: usize = 65536;
+
+/// Read-only request data borrowed for the duration of a route handler.
+pub struct Request {
+    method: Vec<u8>,
+    target: Vec<u8>,
+    path_end: usize,
+}
+
+impl Request {
+    fn from_line(method: &[u8], target: &[u8]) -> Self {
+        let path_end = target.iter().position(|b| *b == b'?').unwrap_or(target.len());
+        Self { method: method.to_vec(), target: target.to_vec(), path_end }
+    }
+
+    /// Return the original validated method token.
+    pub fn method(&self) -> &[u8] { &self.method }
+
+    /// Return the path bytes before the first literal query delimiter.
+    pub fn path(&self) -> &[u8] { &self.target[..self.path_end] }
+
+    /// Return the original validated origin-form target, including any query.
+    pub fn target(&self) -> &[u8] { &self.target }
+}
+
+/// A response status supported by the initial routed exchange.
+pub enum Status {
+    /// Send `200 OK`.
+    Ok,
+    /// Send `404 Not Found`.
+    NotFound,
+}
+
+/// An owned response with a body bounded by the exchange limit.
+pub struct Response {
+    pub(super) status: Status,
+    pub(super) body: Vec<u8>,
+}
+
+impl Response {
+    /// Create a response, returning `None` when the body exceeds 64 KiB.
+    pub fn new(status: Status, body: Vec<u8>) -> Option<Self> {
+        if body.len() > BODY_LIMIT { return None; }
+        Some(Self { status, body })
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Version {
@@ -13,7 +58,11 @@ fn token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
-fn target(raw: &[u8]) -> bool {
+pub(super) fn method_token(method: &[u8]) -> bool {
+    !method.is_empty() && method.iter().all(|b| token(*b))
+}
+
+pub(super) fn target(raw: &[u8]) -> bool {
     if !raw.starts_with(b"/") {
         return false;
     }
@@ -34,9 +83,10 @@ fn target(raw: &[u8]) -> bool {
     true
 }
 
-fn request_line(line: &[u8]) -> Option<(Version, &[u8])> {
+fn request_line(line: &[u8], routed: bool) -> Option<(Version, Request)> {
     let mut words = line.split(|b| *b == b' ');
-    if words.next()? != b"GET" {
+    let method = words.next()?;
+    if (!routed && method != b"GET") || !method_token(method) {
         return None;
     }
     let raw = words.next()?;
@@ -47,13 +97,14 @@ fn request_line(line: &[u8]) -> Option<(Version, &[u8])> {
     if words.next().is_some() {
         return None;
     }
-    if word == b"HTTP/1.1" {
-        Some((Version::V11, raw))
+    let version = if word == b"HTTP/1.1" {
+        Version::V11
     } else if word == b"HTTP/1.0" {
-        Some((Version::V10, raw))
+        Version::V10
     } else {
-        None
-    }
+        return None;
+    };
+    Some((version, Request::from_line(method, raw)))
 }
 
 #[derive(Default)]
@@ -151,7 +202,7 @@ impl Fields {
 
 pub(super) enum Progress {
     More,
-    Complete(Version, Vec<u8>),
+    Complete(Version, Request),
     Reject,
 }
 
@@ -159,20 +210,19 @@ pub(super) struct Head {
     line: Vec<u8>,
     bytes: usize,
     count: usize,
-    version: Option<Version>,
-    raw_target: Vec<u8>,
+    request: Option<(Version, Request)>,
+    routed: bool,
     fields: Fields,
 }
 
 impl Head {
-    pub(super) fn new() -> Self {
-        Self { line: Vec::new(), bytes: 0, count: 0, version: None,
-            raw_target: Vec::new(), fields: Fields::default() }
+    pub(super) fn new(routed: bool) -> Self {
+        Self { line: Vec::new(), bytes: 0, count: 0, request: None, routed, fields: Fields::default() }
     }
 
     pub(super) fn push(&mut self, b: u8) -> Progress {
         self.bytes += 1;
-        if self.bytes > HEAD_LIMIT || (self.version.is_none() && self.line.len() >= LINE_LIMIT) {
+        if self.bytes > HEAD_LIMIT || (self.request.is_none() && self.line.len() >= LINE_LIMIT) {
             return Progress::Reject;
         }
         if b != b'\n' {
@@ -181,16 +231,16 @@ impl Head {
             return Progress::More;
         }
         if self.line.pop() != Some(b'\r') { return Progress::Reject; }
-        if let Some(version) = self.version {
-            if self.line.is_empty() {
-                if matches!(version, Version::V11) && !self.fields.host { return Progress::Reject; }
-                return Progress::Complete(version, std::mem::take(&mut self.raw_target));
-            }
+        if self.line.is_empty() {
+            let Some((version, request)) = self.request.take() else { return Progress::Reject };
+            if matches!(version, Version::V11) && !self.fields.host { return Progress::Reject; }
+            return Progress::Complete(version, request);
+        }
+        if self.request.is_some() {
             self.count += 1;
             if self.count > HEADER_LIMIT || !self.fields.accept(&self.line) { return Progress::Reject; }
-        } else if let Some((version, raw_target)) = request_line(&self.line) {
-            self.version = Some(version);
-            self.raw_target.extend_from_slice(raw_target);
+        } else if let Some(request) = request_line(&self.line, self.routed) {
+            self.request = Some(request);
         } else {
             return Progress::Reject;
         }
@@ -209,17 +259,26 @@ fn serialize(status: &[u8], body: &[u8]) -> Option<Vec<u8>> {
     Some(wire)
 }
 
+pub(super) fn handler_response(version: Version, status: Status, body: &[u8]) -> Option<Vec<u8>> {
+    let line: &[u8] = match (version, status) {
+        (Version::V10, Status::Ok) => b"HTTP/1.0 200 OK",
+        (Version::V11, Status::Ok) => b"HTTP/1.1 200 OK",
+        (Version::V10, Status::NotFound) => b"HTTP/1.0 404 Not Found",
+        (Version::V11, Status::NotFound) => b"HTTP/1.1 404 Not Found",
+    };
+    serialize(line, body)
+}
+
 pub(super) fn response(version: Option<Version>) -> Option<Vec<u8>> {
     match version {
-        Some(Version::V10) => serialize(b"HTTP/1.0 200 OK", b"OK\n"),
-        Some(Version::V11) => serialize(b"HTTP/1.1 200 OK", b"OK\n"),
+        Some(version) => handler_response(version, Status::Ok, b"OK\n"),
         None => serialize(b"HTTP/1.0 400 Bad Request", b"Bad Request\n"),
     }
 }
 
 #[cfg(test)]
 fn parse(input: &[u8]) -> Progress {
-    let mut head = Head::new();
+    let mut head = Head::new(false);
     for &byte in input {
         match head.push(byte) {
             Progress::More => (),
@@ -233,7 +292,7 @@ fn parse(input: &[u8]) -> Progress {
 fn raw_target_is_not_decoded_or_normalized() {
     let result = parse(b"GET /a/../%2F?x=/?%20 HTTP/1.1\r\nHost:test\r\n\r\n");
     let Progress::Complete(Version::V11, raw) = result else { panic!("expected a request") };
-    assert_eq!(raw.as_slice(), b"/a/../%2F?x=/?%20");
+    assert_eq!(raw.target(), b"/a/../%2F?x=/?%20");
 }
 
 #[test]
@@ -243,7 +302,7 @@ fn invalid_request_lines() {
         b"GET / http/1.0", b"GET / HTTP/01.1", b"GET / HTTP/1.10", b"GET / HTTP/1.1\t",
         b"GET http://x/ HTTP/1.0", b"GET /# HTTP/1.0", b"GET /% HTTP/1.0",
         b"GET /%0g HTTP/1.0", b"GET /\xff HTTP/1.0", b"GET /\\ HTTP/1.0"];
-    for line in lines { assert!(request_line(line).is_none()); }
+    for line in lines { assert!(request_line(line, false).is_none()); }
 }
 
 #[test]

@@ -1,0 +1,33 @@
+use crate::protocol::{self, Request, Response, Status};
+
+/// An exact method-and-path route with a synchronous function handler.
+pub struct Route {
+    method: Vec<u8>,
+    path: Vec<u8>,
+    handler: fn(&Request) -> Response,
+}
+
+impl Route {
+    /// Create a route by copying a valid method token and origin-form path.
+    ///
+    /// The path must not include a query, and both values must fit the request-line limit.
+    /// The handler cannot capture application state and runs synchronously during dispatch.
+    /// Returns `None` when either route key is invalid or too long.
+    pub fn new(method: &[u8], path: &[u8], handler: fn(&Request) -> Response) -> Option<Self> {
+        let key_limit = protocol::LINE_LIMIT - b"  HTTP/1.1\r\n".len();
+        if method.len() > key_limit || path.len() > key_limit - method.len()
+            || !protocol::method_token(method) || path.contains(&b'?') || !protocol::target(path) {
+            return None;
+        }
+        Some(Self { method: method.to_vec(), path: path.to_vec(), handler })
+    }
+}
+
+pub(super) fn dispatch(routes: &[Route], request: &Request) -> Response {
+    for route in routes {
+        if route.method.as_slice() == request.method() && route.path.as_slice() == request.path() {
+            return (route.handler)(request);
+        }
+    }
+    Response { status: Status::NotFound, body: b"Not Found\n".to_vec() }
+}

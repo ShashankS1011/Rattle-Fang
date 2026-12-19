@@ -1,6 +1,16 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rattle//tests:defs.bzl", "program_test")
 
 rattle_binary(
     name = "consumer",
     deps = ["@fang//:fang", "@rattle//library/std"],
+)
+
+program_test(
+    name = "routing_loopback",
+    root = "routing.rt",
+    srcs = ["routing.rt"],
+    deps = ["@fang//:fang", "@rattle//library/std"],
+    interpret = False,
+    loopback = True,
 )

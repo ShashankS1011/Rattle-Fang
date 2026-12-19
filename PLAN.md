@@ -80,11 +80,11 @@ Documentation checks do not verify the Rattle toolchain. Pass and merge the pinn
   - **Deliverables:** The [checkout-based dependency mechanism](docs/STATUS.md#checkout-based-consumer-verification) and a [separate consumer module](tests/consumer/MODULE.bazel) built by the [Linux workflow](.github/workflows/exchange.yml).
   - **Acceptance:** Remote Linux CI builds a separate Rattle project against Fang using the documented mechanism.
 
-- [ ] **FANG-007: Route requests to registered handlers** — Planned
+- [ ] **FANG-007: Route requests to registered handlers** — In progress
   - **Objective:** Let Rattle applications respond to requests through registered handlers.
   - **Scope:** Method and path matching, handler access to request data, and response construction.
   - **Dependencies:** FANG-006.
-  - **Deliverables:** A small routing and handler surface, public behavior documentation, and routing tests.
+  - **Deliverables:** Ordered exact-match routes, a [handler contract](docs/DESIGN.md#routing-and-handlers-in-progress), and a [dependent application loopback test](tests/consumer/routing.rt).
   - **Acceptance:** Remote Linux CI verifies that a dependent application dispatches matched requests, returns handler responses, and handles unmatched requests as documented.
 
 ### Phase 4: Middleware and error handling

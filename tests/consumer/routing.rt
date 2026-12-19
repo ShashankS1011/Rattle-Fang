@@ -1,0 +1,74 @@
+#![dialect(Rust)]
+
+use fang::{Request, Response, Route, Status};
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::time::Duration;
+
+const MISS: &[u8] = b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 10\r\n\r\nNot Found\n";
+const BAD: &[u8] = b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n";
+
+fn matched(request: &Request) -> Response {
+    assert_eq!(request.method(), b"X-Read!");
+    assert_eq!(request.path(), b"/%61");
+    assert_eq!(request.target(), b"/%61?x=/??");
+    Response::new(Status::Ok, b"found\x00\xff".to_vec()).unwrap()
+}
+
+fn unexpected(_: &Request) -> Response {
+    panic!("handler must not be called")
+}
+
+fn gone(_: &Request) -> Response {
+    Response::new(Status::NotFound, b"gone".to_vec()).unwrap()
+}
+
+fn check(routes: &[Route], request: &[u8], expected: &[u8]) -> io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut client = TcpStream::connect(listener.local_addr()?)?;
+    client.set_write_timeout(Some(Duration::from_secs(5)))?;
+    client.set_read_timeout(Some(Duration::from_secs(5)))?;
+    client.write_all(request)?;
+    client.shutdown(Shutdown::Write)?;
+    fang::serve_one_with_routes(&listener, routes)?;
+    let mut received = Vec::new();
+    client.read_to_end(&mut received)?;
+    assert_eq!(received.as_slice(), expected);
+    Ok(())
+}
+
+fn main() -> io::Result<()> {
+    let routes = [
+        Route::new(b"GET", b"/Info", unexpected).unwrap(),
+        Route::new(b"GET", b"/old", gone).unwrap(),
+        Route::new(b"X-Read!", b"/%61", matched).unwrap(),
+        Route::new(b"X-Read!", b"/%61", unexpected).unwrap(),
+    ];
+    check(&routes, b"X-Read! /%61?x=/?? HTTP/1.1\r\nHost:test\r\nContent-Length:0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 7\r\n\r\nfound\x00\xff")?;
+    let misses: &[&[u8]] = &[b"GET /%61", b"x-read! /%61", b"X-Read! /a", b"GET /info", b"GET /Info/"];
+    for &line in misses {
+        let mut request = line.to_vec();
+        request.extend_from_slice(b" HTTP/1.1\r\nHost:test\r\n\r\n");
+        check(&routes, &request, MISS)?;
+    }
+    check(&[], b"GET /Info HTTP/1.1\r\nHost:test\r\n\r\n", MISS)?;
+    check(&routes, b"GET /old HTTP/1.0\r\n\r\n",
+        b"HTTP/1.0 404 Not Found\r\nConnection: close\r\nContent-Length: 4\r\n\r\ngone")?;
+    check(&routes, b"GET /Info HTTP/1.1\r\n\r\n", BAD)?;
+    check(&routes, b"GET /Info HTTP/1.0\r\nContent-Length:1\r\n", BAD)?;
+    check(&routes, b"GET /Info HTTP/1.0\r\nTransfer-Encoding:chunked\r\n", BAD)?;
+    check(&routes, b"G@T /Info HTTP/1.0\r\n", BAD)?;
+    check(&routes, b"GET /Info HTTP/1.1\r\nHost:test\r\n", b"")?;
+
+    assert!(Route::new(b"", b"/ok", unexpected).is_none());
+    assert!(Route::new(b"A B", b"/ok", unexpected).is_none());
+    let invalid_paths: &[&[u8]] = &[b"", b"relative", b"/p?", b"/p#", b"/%0z"];
+    for &path in invalid_paths { assert!(Route::new(b"GET", path, unexpected).is_none()); }
+    assert!(Route::new(b"GET", &vec![b'/'; 2033], unexpected).is_some());
+    assert!(Route::new(b"GET", &vec![b'/'; 2034], unexpected).is_none());
+    assert!(Response::new(Status::NotFound, Vec::new()).is_some());
+    assert!(Response::new(Status::Ok, vec![0; 65536]).is_some());
+    assert!(Response::new(Status::Ok, vec![0; 65537]).is_none());
+    Ok(())
+}

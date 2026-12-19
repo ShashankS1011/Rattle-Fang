@@ -18,7 +18,7 @@ Documentation validation is implemented. The [documentation validation workflow]
 
 The in-progress FANG-005 implementation accepts one bodyless origin-form GET per connection. It supports HTTP/1.0 or HTTP/1.1, a 2 KiB request line and 8 KiB head (including delimiters), at most 32 fields, and a 64 KiB response body ceiling. It validates Host authorities against a narrow DNS-style grammar, rejects ambiguous framing and malformed input, and preserves request-target bytes. Success uses the request version and fixed body `OK\n`; rejection uses fixed HTTP/1.0 400 with body `Bad Request\n` and never reflects input. Responses include exact `Content-Length` and `Connection: close`.
 
-The read and write budgets are five seconds each, measured from accept return and response preparation respectively. Neither bounds listener accept or future handler execution. Incomplete EOF, timeout, and transport failure close the connection without a response; a write failure can leave a partial response. The exchange does not drain trailing bytes, so clients must not send a body or pipeline requests. These behaviors are under verification and are not deployment guarantees.
+The read and write budgets are five seconds each, measured from accept return and response preparation respectively. Neither bounds listener accept or handler execution. Incomplete EOF, timeout, and transport failure close the connection without a response; a write failure can leave a partial response. The exchange does not drain trailing bytes, so clients must not send a body or pipeline requests. These behaviors are under verification and are not deployment guarantees.
 
 ### Checkout-based consumer verification
 
@@ -35,6 +35,16 @@ test -x bazel-bin/consumer
 ```
 
 The override supplies Rattle to both the consumer and Fang; neither Fang nor Rattle needs a registry entry. Bazel may still fetch upstream build dependencies. CI builds with proofs enabled and checks the executable without running it. The [consumer source](../tests/consumer/src/main.rt) binds an IPv4 loopback listener on an ephemeral port and calls `fang::serve_one`, which waits for a connection. This check covers dependency resolution and building, not HTTP runtime behavior, installation, or API stability.
+
+### Consumer routing verification
+
+FANG-007 is in progress. A separate [consumer loopback test](../tests/consumer/routing.rt) registers ordered method-and-path routes, sends requests to `serve_one_with_routes`, and checks the response bytes. It covers handler data and responses, first-match precedence, unmatched routes, invalid framing, and constructor limits. The consumer job explicitly selects the loopback target with proofs enabled:
+
+```sh
+bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:routing_loopback_test
+```
+
+Run this target from `tests/consumer` on the approved hosted runner. See [routing and handlers](DESIGN.md#routing-and-handlers-in-progress) for the in-progress contract. The blocking FANG-006 binary remains a build-only check.
 
 ## Rattle baseline
 
@@ -69,7 +79,8 @@ The [project plan](../PLAN.md) defines the sequence:
 
 - In progress: bounded HTTP exchange in Rattle (FANG-005).
 - In progress: checkout-based consumer verification (FANG-006).
-- Planned: routing, handlers, middleware, and error handling.
+- In progress: method-and-path routing and handler responses (FANG-007).
+- Planned: middleware and error handling.
 - Planned: examples, a getting-started guide, and a reproducible release.
 
 No framework item is available until it is implemented, documented, and verified by remote Linux CI.
