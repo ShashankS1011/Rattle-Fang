@@ -13,6 +13,7 @@ ESCAPE = re.compile(r"\\([" + re.escape(string.punctuation) + r"])")
 BACKTICKS = re.compile(r"`+")
 ANGLE_TARGET = re.compile(r"<((?:\\.|[^<>\\\n])*)>")
 HEADING = re.compile(r" {0,3}#{1,6}[ \t]+(.+?)\s*")
+THEMATIC_BREAK = re.compile(r" {0,3}([*_-])(?:[ \t]*\1){2,}[ \t]*")
 
 
 def link_target(line, start):
@@ -108,11 +109,16 @@ def paragraphs(lines):
         if depth != previous_depth:
             list_indent = 0
         previous_depth = depth
+        if body.strip() and not body.startswith(" " * list_indent):
+            list_indent = 0
+        if THEMATIC_BREAK.fullmatch(body[list_indent:]):
+            if paragraph:
+                yield first, paragraph
+                paragraph = []
+            continue
         item = re.match(r" {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)", body)
         if item:
             list_indent = item.end()
-        elif body.strip() and not body.startswith(" " * list_indent):
-            list_indent = 0
         content = body[list_indent:]
         marker = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", content)
         heading = HEADING.fullmatch(content)

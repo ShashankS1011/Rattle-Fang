@@ -54,6 +54,12 @@ with tempfile.TemporaryDirectory() as directory:
         (r"[Guide](<Missing \> guide.md>)", "no tracked file Missing > guide.md"),
         ("Example ``open\n[Ignore](inner.md) `\nclose`` [Next](after.md)", "no tracked file after.md"),
         ("Example `open\n\n[Next](after.md) literal `", "no tracked file after.md"),
+        ("Unmatched `\n***\n[Next](after-break.md) `", "no tracked file after-break.md"),
+        ("Unmatched `\n---\n[Next](after-break.md) `", "no tracked file after-break.md"),
+        ("Unmatched `\n___\n[Next](after-break.md) `", "no tracked file after-break.md"),
+        ("Unmatched `\n  * * * *\n[Next](after-break.md) `", "no tracked file after-break.md"),
+        ("Example `open\n__\n[Ignore](inner.md) close`", None),
+        ("```\n_ _ _\n[Ignore](inside.md)\n```\n[Next](after.md)", "no tracked file after.md"),
     ]:
         page.write_text(
             "- ```md\n  > [Ignore](inside-fence.md)\n  ```\n\n"
