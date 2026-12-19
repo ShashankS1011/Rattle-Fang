@@ -38,6 +38,15 @@ with tempfile.TemporaryDirectory() as directory:
         (r"[See \] draft](missing.md)", "no tracked file missing.md"),
         (r"\[draft](missing.md)", None),
         ('[Guide](Guide.md "See [draft](ignore.md)") [Next](missing.md)', "no tracked file missing.md"),
+        ("`[Missing](missing.md)`", None),
+        ("``literal ` [Missing](missing.md)`` [Next](missing.md)", "no tracked file missing.md"),
+        ("[Guide `]`](Guide.md)", None),
+        ("[Guide `]`](missing.md)", "no tracked file missing.md"),
+        ("`unclosed [Guide](missing.md)", "no tracked file missing.md"),
+        (r"[Guide](Guide\(v2\).md)", None),
+        (r"[Guide](Guide\(v2\).md#absent)", "missing heading Guide(v2).md#absent"),
+        (r"[Guide](missing\).md)", "no tracked file missing).md"),
+        (r"[Guide](Guide.md#getting\-started)", None),
     ]:
         page.write_text(
             "- ```md\n  > [Ignore](inside-fence.md)\n  ```\n\n"

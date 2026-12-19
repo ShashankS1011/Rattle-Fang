@@ -2,20 +2,27 @@
 
 import posixpath
 import re
+import string
 import subprocess
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 
 LINK_END = re.compile(r'''[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))?[ \t]*\)''')
+ESCAPE = re.compile(r"\\([" + re.escape(string.punctuation) + r"])")
+BACKTICKS = re.compile(r"`+")
 
 
 def link_target(line, start):
     while start < len(line) and line[start] in " \t":
         start += 1
     depth = 1
-    for index in range(start, len(line)):
+    index = start
+    while index < len(line):
         char = line[index]
+        if ESCAPE.match(line, index):
+            index += 2
+            continue
         if char.isspace():
             end = LINK_END.match(line, index)
             if depth == 1 and end:
@@ -27,6 +34,7 @@ def link_target(line, start):
             depth -= 1
             if depth == 0:
                 return line[start:index], index + 1
+        index += 1
     return None
 
 
@@ -36,8 +44,15 @@ def destinations(line):
     while index < len(line):
         char = line[index]
         index += 1
-        if char == "\\":
+        if char == "\\" and index < len(line) and line[index] in string.punctuation:
             index += 1
+        elif char == "`":
+            opener = BACKTICKS.match(line, index - 1)
+            index = opener.end()
+            for closer in BACKTICKS.finditer(line, index):
+                if closer[0] == opener[0]:
+                    index = closer.end()
+                    break
         elif char == "[":
             depth += 1
         elif char == "]" and depth:
@@ -46,7 +61,7 @@ def destinations(line):
                 target = link_target(line, index + 1)
                 if target:
                     destination, index = target
-                    yield destination
+                    yield ESCAPE.sub(r"\1", destination)
 
 
 def prose(lines):
