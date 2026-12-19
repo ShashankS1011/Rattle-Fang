@@ -7,6 +7,9 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 
+LINK_END = re.compile(r'''[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))?[ \t]*\)''')
+
+
 def destinations(line):
     for label in re.finditer(r"\[[^\]]*\]\(", line):
         start = label.end()
@@ -14,6 +17,8 @@ def destinations(line):
         for index in range(start, len(line)):
             char = line[index]
             if char.isspace():
+                if depth == 1 and LINK_END.match(line, index):
+                    yield line[start:index]
                 break
             if char == "(":
                 depth += 1
@@ -22,6 +27,39 @@ def destinations(line):
                 if depth == 0:
                     yield line[start:index]
                     break
+
+
+def prose(lines):
+    fence = ""
+    list_indent = 0
+    previous_depth = 0
+    for number, line in enumerate(lines, 1):
+        prefix = re.match(r"(?: {0,3}>[ \t]?)*", line)[0]
+        depth = prefix.count(">")
+        body = line[len(prefix):]
+        if depth != previous_depth:
+            list_indent = 0
+        previous_depth = depth
+        if fence:
+            if depth >= fence_depth and (not body.strip() or body.startswith(" " * fence_indent)):
+                if depth == fence_depth and re.fullmatch(
+                    rf" {{0,3}}{fence[0]}{{{len(fence)},}}[ \t]*", body[fence_indent:]
+                ):
+                    fence = ""
+                continue
+            fence = ""
+        item = re.match(r" {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)", body)
+        if item:
+            list_indent = item.end()
+        elif body.strip() and not body.startswith(" " * list_indent):
+            list_indent = 0
+        content = body[list_indent:]
+        marker = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", content)
+        if marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            fence = marker[1]
+            fence_depth, fence_indent = depth, list_indent
+        else:
+            yield number, content
 
 
 def main():
@@ -41,21 +79,15 @@ def main():
         text = path.read_text(encoding="utf-8")
         if not text.endswith("\n"):
             errors.append(f"{name}: missing final newline")
-        fence = ""
-        for number, line in enumerate(text.splitlines(), 1):
+        lines = text.splitlines()
+        for number, line in enumerate(lines, 1):
             if line.rstrip() != line:
                 errors.append(f"{name}:{number}: trailing whitespace")
-            marker = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
-            if fence:
-                if marker and marker[1].startswith(fence) and not marker[2].strip():
-                    fence = ""
-                continue
-            if marker and (marker[1][0] == "~" or "`" not in marker[2]):
-                fence = marker[1]
-                continue
-            heading = re.fullmatch(r"#{1,6}\s+(.+)", line)
+        for number, line in prose(lines):
+            heading = re.fullmatch(r" {0,3}#{1,6}[ \t]+(.+?)\s*", line)
             if heading:
-                slug = re.sub(r"[^\w -]", "", heading[1].lower()).replace(" ", "-")
+                title = re.sub(r"[ \t]+#+$", "", heading[1])
+                slug = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
                 anchor = slug
                 suffix = 0
                 while anchor in anchors:

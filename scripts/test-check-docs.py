@@ -12,7 +12,10 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     (root / "Guide.md").write_text(
         "````md\n```\n# Example only\n[Ignore](missing.md)\n````\n"
-        "~~~\n[Ignore](another-missing.md)\n~~~\n# Getting started\n",
+        "~~~\n[Ignore](another-missing.md)\n~~~\n"
+        "> ```md\n> [Ignore](quote-missing.md)\n> ```\n\n"
+        "10. Example:\n\n    ~~~\n    [Ignore](list-missing.md)\n    ~~~\n\n"
+        "## Getting started ##\n",
         encoding="utf-8",
     )
     (root / "Guide(v2).md").write_text("# Reference\n", encoding="utf-8")
@@ -26,6 +29,8 @@ with tempfile.TemporaryDirectory() as directory:
         ("Guide.md#example-only", "missing heading Guide.md#example-only"),
         ("Guide(v2).md#reference", None),
         ("Guide(v2).md#absent", "missing heading Guide(v2).md#absent"),
+        ('Guide(v2).md#reference "Guide"', None),
+        ('Missing(v2).md "Guide"', "no tracked file Missing(v2).md"),
     ]:
         page.write_text(f"[Guide]({link})\n", encoding="utf-8")
         result = subprocess.run(
