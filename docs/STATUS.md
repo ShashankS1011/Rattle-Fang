@@ -26,7 +26,7 @@ The [Rattle baseline workflow](../.github/workflows/rattle-baseline.yml) pins [`
 
 The publisher reports that the last two bootstrap stages match byte for byte, and the executable digest matches a separately reported build. The checksum checks verify byte identity against the pinned values; the publisher's build has no verified signature or Anthropic endorsement.
 
-On pull requests, the workflow runs `echo hello | bazel run //tests/programs/cat` in the matching upstream source workspace, which [pins Bazel to `9.3.1`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/.bazelversion). This compiles and runs the upstream program and requires an exact `hello` line on standard output. The workflow uses the installer's default 16 GiB of swap because proving the standard library can exceed 16 GiB of RAM. It does not bootstrap the compiler or cache Bazel proofs across runs.
+On pull requests, the workflow runs `echo hello | bazel run //tests/programs/cat` in the matching upstream source workspace, which [pins Bazel to `9.3.1`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/.bazelversion). This compiles and runs the upstream program and requires an exact `hello` line on standard output. The workflow pins 16 GiB of swap because proving the standard library can exceed 16 GiB of RAM. It does not bootstrap the compiler or cache Bazel proofs across runs.
 
 FANG-003 remains in progress: the revised smoke check has not yet passed on the approved runner. Fang source and Fang build configuration must wait until the baseline passes and is merged.
 
