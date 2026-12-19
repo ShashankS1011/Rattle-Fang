@@ -2,7 +2,8 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 const OK: &[u8] = b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Length: 3\r\n\r\nOK\n";
 const BAD: &[u8] = b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n";
@@ -22,7 +23,7 @@ fn check(request: &[u8], expected: &[u8]) -> io::Result<()> {
 }
 
 fn successful_exchange() -> io::Result<()> {
-    check(b"GET /raw%2fpath?x=/?? HTTP/1.1\r\nhOSt:\tx \r\n\r\nignored",
+    check(b"GET /raw%2fpath?x=/?? HTTP/1.1\r\nhOSt:\texample.test \t\r\n\r\n",
         b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 3\r\n\r\nOK\n")
 }
 
@@ -35,11 +36,27 @@ fn rejected_exchange() -> io::Result<()> {
 
 fn stalled_head_closes_without_response() -> io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
-    let mut client = TcpStream::connect(listener.local_addr()?)?;
-    client.write_all(b"GET /")?;
-    fang::serve_one(&listener)?;
-    client.set_read_timeout(Some(Duration::from_secs(5)))?;
-    assert_eq!(client.read(&mut [0; 1])?, 0);
+    let address = listener.local_addr()?;
+    let elapsed = thread::scope(|scope| -> io::Result<Duration> {
+        let sender = scope.spawn(move || -> io::Result<Vec<u8>> {
+            let mut client = TcpStream::connect(address)?;
+            for &byte in b"GET /" {
+                if client.write_all(&[byte]).is_err() { break; }
+                thread::sleep(Duration::from_secs(1));
+            }
+            thread::sleep(Duration::from_secs(7));
+            let mut response = Vec::new();
+            let _ = client.read_to_end(&mut response);
+            Ok(response)
+        });
+        let start = Instant::try_now()?;
+        fang::serve_one(&listener)?;
+        let elapsed = Instant::try_now()?.checked_duration_since(start).unwrap();
+        assert!(sender.join().unwrap()?.is_empty());
+        Ok(elapsed)
+    })?;
+    assert!(elapsed >= Duration::from_secs(4));
+    assert!(elapsed < Duration::from_secs(8));
     Ok(())
 }
 

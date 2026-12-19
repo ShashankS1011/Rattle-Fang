@@ -52,6 +52,7 @@ fn exchange(mut stream: TcpStream, start: Instant) -> Option<()> {
         let n = stream.write(&wire[offset..]).ok()?;
         if n == 0 { return None; }
         offset += n;
+        remaining(write_start)?;
     }
     Some(())
 }

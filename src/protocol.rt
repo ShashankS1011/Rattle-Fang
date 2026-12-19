@@ -76,6 +76,55 @@ fn trim_ows(mut value: &[u8]) -> &[u8] {
     value
 }
 
+fn valid_host(value: &[u8]) -> bool {
+    let value = trim_ows(value);
+    if value.is_empty() { return false; }
+
+    let mut separator = value.len();
+    for (i, &b) in value.iter().enumerate() {
+        if b == b':' {
+            if separator != value.len() { return false; }
+            separator = i;
+        }
+    }
+
+    let name = &value[..separator];
+    if name.is_empty() || name.len() > 253 { return false; }
+    if separator < value.len() {
+        let port = &value[separator + 1..];
+        if port.is_empty() { return false; }
+
+        let mut first_nonzero = 0;
+        while first_nonzero < port.len() && port[first_nonzero] == b'0' {
+            first_nonzero += 1;
+        }
+        let significant = &port[first_nonzero..];
+        if significant.len() > 5 { return false; }
+        if significant.len() == 5 {
+            let maximum = b"65535";
+            for i in 0..5 {
+                if significant[i] < maximum[i] { break; }
+                if significant[i] > maximum[i] { return false; }
+            }
+        }
+        if !port.iter().all(|b| b.is_ascii_digit()) { return false; }
+    }
+
+    let mut label_start = 0;
+    for i in 0..=name.len() {
+        if i != name.len() && name[i] != b'.' { continue; }
+        let label = &name[label_start..i];
+        if label.is_empty() || label.len() > 63
+            || !label[0].is_ascii_alphanumeric()
+            || !label[label.len() - 1].is_ascii_alphanumeric()
+            || !label.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-') {
+            return false;
+        }
+        label_start = i + 1;
+    }
+    true
+}
+
 impl Fields {
     fn accept(&mut self, line: &[u8]) -> bool {
         let Some(colon) = line.iter().position(|b| *b == b':') else { return false };
@@ -86,7 +135,7 @@ impl Fields {
             return false;
         }
         if name.eq_ignore_ascii_case(b"host") {
-            if self.host || trim_ows(value).is_empty() { return false; }
+            if self.host || !valid_host(value) { return false; }
             self.host = true;
         } else if name.eq_ignore_ascii_case(b"content-length") {
             let value = trim_ows(value);
@@ -225,10 +274,32 @@ fn field_value_bytes() {
         let line = [b'X', b':', b'a', byte, b'z'];
         assert_eq!(fields.accept(&line), byte == 9 || (byte >= 32 && byte < 127));
     }
-    assert!(matches!(parse(b"GET / HTTP/1.1\r\nHost: \topaque host\t \r\nContent-Length: \t00 \t\r\n\r\n"),
+    assert!(matches!(parse(b"GET / HTTP/1.1\r\nHost: \texample.test\t \r\nContent-Length: \t00 \t\r\n\r\n"),
         Progress::Complete(Version::V11, _)));
     assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:0 0\r\n\r\n"), Progress::Reject));
     assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:0\t0\r\n\r\n"), Progress::Reject));
+}
+
+#[test]
+fn host_authority_is_bounded_and_unambiguous() {
+    let valid_hosts: &[&[u8]] = &[b"example.test", b"localhost:8080", b"127.0.0.1:65535",
+        b"service-1.example.test:0000000001", b"host:0"];
+    for &host in valid_hosts {
+        let mut request = b"GET / HTTP/1.1\r\nHost: ".to_vec();
+        request.extend_from_slice(host);
+        request.extend_from_slice(b"\r\n\r\n");
+        assert!(matches!(parse(&request), Progress::Complete(Version::V11, _)));
+    }
+
+    let invalid_hosts: &[&[u8]] = &[b"", b"example..test", b"-example.test", b"example-.test",
+        b"example.test:65536", b"example.test:", b"example.test:8:0", b"bad host",
+        b"[::1]", b"example.test,other.test"];
+    for &host in invalid_hosts {
+        let mut request = b"GET / HTTP/1.1\r\nHost: ".to_vec();
+        request.extend_from_slice(host);
+        request.extend_from_slice(b"\r\n\r\n");
+        assert!(matches!(parse(&request), Progress::Reject));
+    }
 }
 
 #[test]
