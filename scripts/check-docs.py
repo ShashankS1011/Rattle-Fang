@@ -12,7 +12,7 @@ LINK_END = re.compile(r'''[ \t]+(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:
 ESCAPE = re.compile(r"\\([" + re.escape(string.punctuation) + r"])")
 BACKTICKS = re.compile(r"`+")
 ANGLE_TARGET = re.compile(r"<((?:\\.|[^<>\\\n])*)>")
-HEADING = re.compile(r" {0,3}#{1,6}[ \t]+(.+?)\s*")
+HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]+(.*?))?[ \t]*")
 THEMATIC_BREAK = re.compile(r" {0,3}([*_-])(?:[ \t]*\1){2,}[ \t]*")
 SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
 
@@ -169,8 +169,8 @@ def main():
                 errors.append(f"{name}:{number}: trailing whitespace")
         for first, paragraph in paragraphs(lines):
             heading = HEADING.fullmatch(paragraph[0])
-            if heading:
-                title = re.sub(r"[ \t]+#+$", "", heading[1])
+            title = re.sub(r"(?:^|[ \t]+)#+$", "", heading[1] or "") if heading else ""
+            if title:
                 slug = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
                 anchor = slug
                 suffix = 0
