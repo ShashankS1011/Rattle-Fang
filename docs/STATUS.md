@@ -2,16 +2,18 @@
 
 ## Current state
 
-Fang is Planned, not implemented. This repository contains documentation only.
+Fang is Planned, not implemented. The repository contains documentation and a [documentation validation workflow](../.github/workflows/docs.yml).
 
 - There is no Fang source code.
 - There is no Fang public API or runtime.
 - There are no examples or getting-started guide.
-- There is no build configuration, installable package, or CI workflow.
+- There is no Fang build configuration, installable package, or Rattle toolchain CI.
 - There are no Fang releases.
 - Fang is not usable or deployable.
 
 Upstream [Rattle](https://github.com/anthropics/rattle) is a research preview and warns against using it for production use cases.
+
+Documentation checks use the standard GitHub-hosted `ubuntu-24.04` runner. Its [published capacity](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) is below the estimated requirements for the candidate Rattle build. A capable approved runner and a passing Rattle toolchain smoke check are still required.
 
 ## Completed
 

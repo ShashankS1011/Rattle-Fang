@@ -2,7 +2,7 @@
 
 Fang is a Planned lightweight HTTP web framework for [Rattle](https://github.com/anthropics/rattle).
 
-This repository contains documentation only. There is no Fang implementation, public API, example application, installable package, release, or CI workflow. Upstream Rattle is a research preview and warns against using it for production use cases.
+GitHub Actions checks the documentation on Linux. It does not build Rattle. There is no Fang implementation, public API, example application, installable package, or release. Upstream Rattle is a research preview and warns against using it for production use cases.
 
 ## Documentation
 
