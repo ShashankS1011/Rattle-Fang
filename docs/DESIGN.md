@@ -40,7 +40,7 @@ Planned: add at least one realistic example application and a getting-started gu
 
 ## Constraints
 
-- The mandatory CI baseline is Planned for approved remote Linux runners only. See the [project standards](../AGENTS.md) for the platform rule and security requirements.
+- The mandatory Rattle CI baseline runs on approved remote Linux runners only. See the [project standards](../AGENTS.md) for the platform rule and security requirements.
 - Production-quality open source is a goal, not a current claim. Upstream Rattle warns against production use. Document upstream limitations and do not imply that Rattle's guarantees secure a deployment.
 
 ## Non-goals

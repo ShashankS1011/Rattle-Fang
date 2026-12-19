@@ -28,7 +28,7 @@ The publisher reports that the last two bootstrap stages match byte for byte, an
 
 On pull requests, the workflow runs `echo hello | bazel run //tests/programs/cat` in the matching upstream source workspace, which [pins Bazel to `9.3.1`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/.bazelversion). This compiles and runs the upstream program and requires an exact `hello` line on standard output. The workflow pins 16 GiB of swap because proving the standard library can exceed 16 GiB of RAM. It does not bootstrap the compiler or cache Bazel proofs across runs.
 
-FANG-003 remains in progress: the revised smoke check has not yet passed on the approved runner. Fang source and Fang build configuration must wait until the baseline passes and is merged.
+The [baseline run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50546255282) passed on `ubuntu-24.04`: the installer verified both pinned hashes, and the upstream `cat` target compiled and ran with the expected output. The [documentation run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50546255283) also passed. Future Rattle checks should use the existing pinned installer and add their build or test steps after installation; the compiler is not bootstrapped in CI. The baseline does not build Fang. Fang source and Fang build configuration may start after this baseline is merged.
 
 ## Completed
 
