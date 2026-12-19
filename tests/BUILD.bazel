@@ -1,0 +1,10 @@
+load("@rattle//tests:defs.bzl", "program_test")
+
+program_test(
+    name = "exchange_loopback",
+    root = "exchange.rt",
+    srcs = ["exchange.rt"],
+    deps = ["//:fang", "@rattle//library/std"],
+    interpret = False,
+    loopback = True,
+)

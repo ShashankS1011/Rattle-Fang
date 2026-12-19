@@ -1,0 +1,74 @@
+#![dialect(Rust)]
+
+mod protocol;
+
+use crate::protocol::{Head, Progress};
+use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+
+const BUDGET_SECONDS: u64 = 5;
+
+fn remaining(start: Instant) -> Option<Duration> {
+    let elapsed = Instant::try_now().ok()?.checked_duration_since(start)?;
+    budget_left(elapsed)
+}
+
+fn budget_left(elapsed: Duration) -> Option<Duration> {
+    let left = Duration::from_secs(BUDGET_SECONDS).checked_sub(elapsed)?;
+    if left == Duration::ZERO { None } else { Some(left) }
+}
+
+// A rejected head has a response; EOF and transport failures do not.
+fn read_head(stream: &mut TcpStream, start: Instant) -> Option<Progress> {
+    let mut head = Head::new();
+    let mut buf = [0; 1024];
+    loop {
+        stream.set_read_timeout(Some(remaining(start)?)).ok()?;
+        let n = stream.read(&mut buf).ok()?;
+        if n == 0 { return None; }
+        for &b in &buf[..n] {
+            match head.push(b) {
+                Progress::More => (),
+                decision => return Some(decision),
+            }
+        }
+    }
+}
+
+fn exchange(mut stream: TcpStream, start: Instant) -> Option<()> {
+    let decision = read_head(&mut stream, start)?;
+    remaining(start)?;
+    let version = match decision {
+        Progress::Complete(version, _) => Some(version),
+        Progress::Reject => None,
+        Progress::More => return None,
+    };
+    let wire = protocol::response(version)?;
+    let write_start = Instant::try_now().ok()?;
+    let mut offset = 0;
+    while offset < wire.len() {
+        stream.set_write_timeout(Some(remaining(write_start)?)).ok()?;
+        let n = stream.write(&wire[offset..]).ok()?;
+        if n == 0 { return None; }
+        offset += n;
+        remaining(write_start)?;
+    }
+    Some(())
+}
+
+#[test]
+fn deadline_includes_elapsed_time() {
+    assert_eq!(budget_left(Duration::from_millis(4999)), Some(Duration::from_millis(1)));
+    assert_eq!(budget_left(Duration::from_secs(5)), None);
+    assert_eq!(budget_left(Duration::from_secs(6)), None);
+}
+
+/// Accept one connection. Connection-local failures close only that stream.
+pub fn serve_one(listener: &TcpListener) -> io::Result<()> {
+    let (stream, _) = listener.accept()?;
+    if let Ok(start) = Instant::try_now() {
+        let _ = exchange(stream, start);
+    }
+    Ok(())
+}

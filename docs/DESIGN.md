@@ -2,7 +2,7 @@
 
 ## Status
 
-Fang has no implementation. This document describes Planned capabilities and design constraints, not a public API. The [project plan](../PLAN.md) defines scope and dependencies.
+This document describes the in-progress core exchange and planned capabilities, not a supported public API. The [project plan](../PLAN.md) defines scope and dependencies.
 
 ## Purpose (Planned)
 
@@ -16,22 +16,22 @@ Planned: build a lightweight, high-performance HTTP web framework for Rattle. Ta
 - Predictable failures. Make errors explicit, document limits, and omit sensitive details from default responses.
 - Measured performance. Profile before complex optimizations and substantiate claims with benchmarks.
 
-## Feature areas (Planned)
+## Feature areas
 
-### Core HTTP runtime (Planned)
+### Core HTTP exchange (In progress)
 
-The first runtime is planned to use blocking `std::net` TCP sockets and process accepted connections serially. The selected upstream revision has no asynchronous network runtime; accept can block while idle, and the initial server will not promise concurrent handling, cancellation, or graceful shutdown. Socket operations and socket drops require unconfined code. The baseline workflow runs the pinned upstream TCP loopback test as a toolchain capability check; it does not establish HTTP behavior or resource bounds.
+The exchange uses blocking `std::net` TCP sockets and accepts one connection per `serve_one` call. Accept can block while idle. The selected upstream revision has no asynchronous network runtime; the exchange does not provide cancellation, graceful shutdown, or concurrent handling. Socket operations and socket drops require unconfined code. The baseline workflow runs the pinned upstream TCP loopback test as a toolchain capability check; it does not establish Fang HTTP behavior or resource bounds.
 
-The planned initial HTTP subset is one `GET` request per connection using HTTP/1.0 or HTTP/1.1 and an origin-form target. Require exactly three request-line tokens separated by single spaces; the version token is case-sensitive and must be exactly `HTTP/1.0` or `HTTP/1.1`. The target begins `/`. In the path, allow RFC 3986 [`pchar`](https://www.rfc-editor.org/rfc/rfc3986#section-3.3) and `/`; in the optional query, allow `pchar`, `/`, and `?`. A percent sign must begin a valid `%HH` triplet. Reject fragments and raw whitespace, controls, or non-ASCII bytes. Preserve target bytes without decoding or normalization and never map them to a filesystem path. Reject all non-`GET` methods.
+The exchange accepts one `GET` request per connection using HTTP/1.0 or HTTP/1.1 and an origin-form target. It requires exactly three request-line tokens separated by single spaces; the version token is case-sensitive and must be exactly `HTTP/1.0` or `HTTP/1.1`. The target begins `/`. In the path, it accepts RFC 3986 [`pchar`](https://www.rfc-editor.org/rfc/rfc3986#section-3.3) and `/`; in the optional query, `pchar`, `/`, and `?`. A percent sign must begin a valid `%HH` triplet. Fragments, raw whitespace, controls, and non-ASCII bytes are rejected. The exchange preserves target bytes without decoding or normalization and never maps them to a filesystem path. Other methods are rejected.
 
-Parse field names as HTTP token bytes with no whitespace before the colon; compare names case-insensitively. Permit SP, HTAB, and visible ASCII in field values; reject other controls, DEL, non-ASCII bytes, and obsolete folding. Require exactly one non-empty `Host` field for HTTP/1.1; allow zero or one for HTTP/1.0, but any present Host must be non-empty after trimming surrounding spaces and tabs. For this subset, accept only an ASCII DNS-style name up to 253 bytes with labels of 1–63 letters, digits, or interior hyphens, optionally followed by a colon and a decimal port from 0 through 65535; bracketed IP literals are unsupported. Do not resolve or canonicalize the Host value. Accept no body: `Content-Length` may be absent or a single decimal zero after trimming surrounding spaces and tabs; reject duplicate or comma-list lengths, every `Transfer-Encoding`, and every `Expect` or `Upgrade` field.
+Field names are HTTP token bytes with no whitespace before the colon and are compared case-insensitively. Field values allow SP, HTAB, and visible ASCII; other controls, DEL, non-ASCII bytes, and obsolete folding are rejected. HTTP/1.1 requires exactly one non-empty `Host`; HTTP/1.0 permits zero or one, but any present Host must be non-empty after trimming surrounding spaces and tabs. Host values must use an ASCII DNS-style name up to 253 bytes with labels of 1–63 letters, digits, or interior hyphens, optionally followed by a decimal port from 0 through 65535. Bracketed IP literals are unsupported. Host values are not resolved or canonicalized. No request body is accepted: `Content-Length` may be absent or a single decimal zero after trimming surrounding spaces and tabs. Duplicate or comma-list lengths, every `Transfer-Encoding`, and every `Expect` or `Upgrade` field are rejected.
 
 - The request line is at most 2 KiB including CRLF. The entire head is at most 8 KiB, counted from the first request-line byte through the final CRLF of the terminating empty line. The limit includes delimiters and permits at most 32 fields, excluding the terminating empty line.
-- The initial success response has the fixed body `OK\n`; the response body limit is 64 KiB.
-- Start the request-head read deadline when `accept` returns and start a separate five-second response-write deadline when the response is ready. Check each monotonic deadline across partial I/O; per-call socket timeouts alone do not bound slow trickle input. Neither deadline covers `accept` or handler execution.
-- Return `200 OK` in the request's version with the fixed initial body `OK\n`. Return one fixed-text `HTTP/1.0 400 Bad Request` with body `Bad Request\n` for non-`GET`, malformed, unsupported, or oversized requests; never reflect input bytes. Use exact `Content-Length` and `Connection: close` on responses. Stop reading at the first complete head; do not parse trailing bytes as a body or another request. The server does not drain trailing bytes to avoid an unbounded wait; closing with unread data may reset the TCP connection, so clients must not send a body or pipeline requests. On incomplete EOF, timeout, or transport failure, close without starting a response. If a response write fails after partial output, close; the peer may receive a truncated response.
+- Success uses the fixed body `OK\n`; response bodies are limited to 64 KiB.
+- The request-head read deadline starts when `accept` returns; a separate five-second response-write deadline starts when the response is ready. Both use a monotonic clock across partial I/O. Per-call socket timeouts alone do not bound slow trickle input. Neither deadline covers `accept` or future handler execution.
+- A supported request receives `200 OK` in its request version. A non-`GET`, malformed, unsupported, or oversized request receives one fixed-text `HTTP/1.0 400 Bad Request` with body `Bad Request\n`; input bytes are never reflected. Responses include exact `Content-Length` and `Connection: close`. The exchange stops reading at the first complete head and does not parse trailing bytes as a body or another request. It does not drain trailing bytes to avoid an unbounded wait; closing with unread data may reset the TCP connection, so clients must not send a body or pipeline requests. Incomplete EOF, timeout, or transport failure closes without a response. A write failure after partial output can leave the peer with a truncated response.
 
-These are planned limits and status rules, not implemented behavior or production-readiness claims. They remain subject to executable implementation tests and must be documented as implemented only after those checks pass. No HTTP behavior is implemented yet.
+This core exchange is in progress and is not a supported API or production-readiness claim. Upstream Rattle does not guarantee that programs terminate or stay within resource bounds.
 
 ### Routing and handlers (Planned)
 

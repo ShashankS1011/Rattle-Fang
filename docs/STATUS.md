@@ -2,18 +2,23 @@
 
 ## Current state
 
-Fang is Planned, not implemented. The repository contains documentation and an implemented [documentation validation workflow](../.github/workflows/docs.yml) that checks documentation on Linux.
+Fang is under development. The repository contains an in-progress [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), [loopback checks](../tests/exchange.rt), and a [pinned Linux workflow](../.github/workflows/exchange.yml).
 
-- There is no Fang source code.
-- There is no Fang public API or runtime.
+- The exchange is undergoing remote verification and is not a supported application API.
 - There are no examples or getting-started guide.
-- There is no Fang build configuration or installable package.
+- There is no installable Fang package.
 - There are no Fang releases.
 - Fang is not usable or deployable.
 
 Upstream [Rattle](https://github.com/anthropics/rattle) is a research preview and warns against using it for production use cases.
 
 Documentation validation is implemented. The [documentation validation workflow](../.github/workflows/docs.yml) runs on pull requests and pushes to `master` using the standard GitHub-hosted `ubuntu-24.04` runner. It runs the [path and fragment fixtures](../scripts/test-check-docs.py) and the [Markdown checker](../scripts/check-docs.py), which verifies exact-case repository links, heading fragments, final newlines, and trailing whitespace without fetching external links. It does not run the Rattle toolchain.
+
+### Exchange verification scope
+
+The in-progress FANG-005 implementation accepts one bodyless origin-form GET per connection. It supports HTTP/1.0 or HTTP/1.1, a 2 KiB request line and 8 KiB head (including delimiters), at most 32 fields, and a 64 KiB response body ceiling. It validates Host authorities against a narrow DNS-style grammar, rejects ambiguous framing and malformed input, and preserves request-target bytes. Success uses the request version and fixed body `OK\n`; rejection uses fixed HTTP/1.0 400 with body `Bad Request\n` and never reflects input. Responses include exact `Content-Length` and `Connection: close`.
+
+The read and write budgets are five seconds each, measured from accept return and response preparation respectively. Neither bounds listener accept or future handler execution. Incomplete EOF, timeout, and transport failure close the connection without a response; a write failure can leave a partial response. The exchange does not drain trailing bytes, so clients must not send a body or pipeline requests. These behaviors are under verification and are not deployment guarantees.
 
 ## Rattle baseline
 
@@ -32,7 +37,7 @@ The [baseline run](https://github.com/hvckfy/Rattle-Fang/actions/runs/5054739995
 
 ## HTTP runtime prerequisites
 
-FANG-004 remains in progress pending merge. The pinned upstream [`std::net` implementation](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/third_party/rust/std/src/net/tcp.rt) includes blocking TCP listener/stream APIs, and its [socket options](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/third_party/rust/std/src/net/socket/options.rt) include per-call timeouts. Its [network test target](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/library/net/BUILD.bazel) is marked for loopback; the workflow names it explicitly and the default `program_test` configuration checks proofs. The [FANG-004 run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50549548378) passed on `ubuntu-24.04` at head `f4e6d20`: the pinned installer verified both hashes, the upstream `cat` smoke passed, and the loopback target compiled with theorem and verdict checks and passed. This is a prerequisite check only: it does not test Fang's parser, deadlines, request limits, or response behavior. The [planned HTTP limits](DESIGN.md#core-http-runtime-planned) are design decisions for FANG-005, not implemented behavior. Rattle's [guide](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/GUIDE.md) documents unconfined I/O and warns that verified programs can still block, run forever, or exceed resource bounds; Fang must enforce protocol limits explicitly.
+FANG-004 is complete. The selected upstream [`std::net` implementation](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/third_party/rust/std/src/net/tcp.rt) includes blocking TCP listener/stream APIs, and its [socket options](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/third_party/rust/std/src/net/socket/options.rt) include per-call timeouts. The [network test target](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/library/net/BUILD.bazel) is marked for loopback, and the baseline workflow runs it with proofs enabled. This verifies TCP toolchain support only, not Fang HTTP behavior or resource bounds. Rattle's [guide](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/GUIDE.md) documents unconfined I/O and warns that verified programs can still block, run forever, or exceed resource bounds; Fang must enforce protocol limits explicitly.
 
 ## Completed
 
@@ -40,12 +45,13 @@ FANG-004 remains in progress pending merge. The pinned upstream [`std::net` impl
 | --- | --- |
 | Documentation scaffold | The repository contains the [README](../README.md), [plan](../PLAN.md), this status page, [design direction](DESIGN.md), [docs index](README.md), [project standards](../AGENTS.md), [contributor guide](../CONTRIBUTING.md), and [Claude instruction pointer](../CLAUDE.md). |
 | Documentation validation | The repository contains the [documentation validation workflow](../.github/workflows/docs.yml), [Markdown checker](../scripts/check-docs.py), [path and fragment fixtures](../scripts/test-check-docs.py), and [contributor instructions](../CONTRIBUTING.md). Remote Linux CI passes these checks on pull requests and on `master`. |
+| HTTP runtime prerequisites | The pinned upstream TCP loopback test compiles with proof checks and passes in the baseline workflow. |
 
 ## Planned
 
 The [project plan](../PLAN.md) defines the sequence:
 
-- Planned: bounded core HTTP runtime in Rattle (FANG-005).
+- In progress: bounded HTTP exchange in Rattle (FANG-005).
 - Planned: routing, handlers, middleware, and error handling.
 - Planned: examples, a getting-started guide, and a reproducible release.
 

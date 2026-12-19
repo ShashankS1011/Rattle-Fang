@@ -1,0 +1,343 @@
+const LINE_LIMIT: usize = 2048;
+const HEAD_LIMIT: usize = 8192;
+const HEADER_LIMIT: usize = 32;
+const BODY_LIMIT: usize = 65536;
+
+#[derive(Clone, Copy)]
+pub(super) enum Version {
+    V10,
+    V11,
+}
+
+fn token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+fn target(raw: &[u8]) -> bool {
+    if !raw.starts_with(b"/") {
+        return false;
+    }
+    let mut i = 0;
+    while i < raw.len() {
+        let b = raw[i];
+        if b == b'%' {
+            if raw.len() - i < 3 || !raw[i + 1].is_ascii_hexdigit() || !raw[i + 2].is_ascii_hexdigit() {
+                return false;
+            }
+            i += 3;
+        } else if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/?".contains(&b) {
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn request_line(line: &[u8]) -> Option<(Version, &[u8])> {
+    let mut words = line.split(|b| *b == b' ');
+    if words.next()? != b"GET" {
+        return None;
+    }
+    let raw = words.next()?;
+    if !target(raw) {
+        return None;
+    }
+    let word = words.next()?;
+    if words.next().is_some() {
+        return None;
+    }
+    if word == b"HTTP/1.1" {
+        Some((Version::V11, raw))
+    } else if word == b"HTTP/1.0" {
+        Some((Version::V10, raw))
+    } else {
+        None
+    }
+}
+
+#[derive(Default)]
+struct Fields {
+    host: bool,
+    length: bool,
+}
+
+fn ows(b: u8) -> bool {
+    b == b' ' || b == b'\t'
+}
+
+fn trim_ows(mut value: &[u8]) -> &[u8] {
+    while !value.is_empty() && ows(value[0]) {
+        value = &value[1..];
+    }
+    while !value.is_empty() && ows(value[value.len() - 1]) {
+        value = &value[..value.len() - 1];
+    }
+    value
+}
+
+fn valid_host(value: &[u8]) -> bool {
+    let value = trim_ows(value);
+    if value.is_empty() { return false; }
+
+    let mut separator = value.len();
+    for (i, &b) in value.iter().enumerate() {
+        if b == b':' {
+            if separator != value.len() { return false; }
+            separator = i;
+        }
+    }
+
+    let name = &value[..separator];
+    if name.is_empty() || name.len() > 253 { return false; }
+    if separator < value.len() {
+        let port = &value[separator + 1..];
+        if port.is_empty() { return false; }
+
+        let mut first_nonzero = 0;
+        while first_nonzero < port.len() && port[first_nonzero] == b'0' {
+            first_nonzero += 1;
+        }
+        let significant = &port[first_nonzero..];
+        if significant.len() > 5 { return false; }
+        if significant.len() == 5 {
+            let maximum = b"65535";
+            for i in 0..5 {
+                if significant[i] < maximum[i] { break; }
+                if significant[i] > maximum[i] { return false; }
+            }
+        }
+        if !port.iter().all(|b| b.is_ascii_digit()) { return false; }
+    }
+
+    let mut label_start = 0;
+    for i in 0..=name.len() {
+        if i != name.len() && name[i] != b'.' { continue; }
+        let label = &name[label_start..i];
+        if label.is_empty() || label.len() > 63
+            || !label[0].is_ascii_alphanumeric()
+            || !label[label.len() - 1].is_ascii_alphanumeric()
+            || !label.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-') {
+            return false;
+        }
+        label_start = i + 1;
+    }
+    true
+}
+
+impl Fields {
+    fn accept(&mut self, line: &[u8]) -> bool {
+        let Some(colon) = line.iter().position(|b| *b == b':') else { return false };
+        let name = &line[..colon];
+        let value = &line[colon + 1..];
+        if name.is_empty() || !name.iter().all(|b| token(*b))
+            || !value.iter().all(|b| *b == b'\t' || (*b >= b' ' && *b <= b'~')) {
+            return false;
+        }
+        if name.eq_ignore_ascii_case(b"host") {
+            if self.host || !valid_host(value) { return false; }
+            self.host = true;
+        } else if name.eq_ignore_ascii_case(b"content-length") {
+            let value = trim_ows(value);
+            if self.length || value.is_empty() || !value.iter().all(|b| *b == b'0') { return false; }
+            self.length = true;
+        } else if name.eq_ignore_ascii_case(b"transfer-encoding") || name.eq_ignore_ascii_case(b"expect")
+            || name.eq_ignore_ascii_case(b"upgrade") {
+            return false;
+        }
+        true
+    }
+}
+
+pub(super) enum Progress {
+    More,
+    Complete(Version, Vec<u8>),
+    Reject,
+}
+
+pub(super) struct Head {
+    line: Vec<u8>,
+    bytes: usize,
+    count: usize,
+    version: Option<Version>,
+    raw_target: Vec<u8>,
+    fields: Fields,
+}
+
+impl Head {
+    pub(super) fn new() -> Self {
+        Self { line: Vec::new(), bytes: 0, count: 0, version: None,
+            raw_target: Vec::new(), fields: Fields::default() }
+    }
+
+    pub(super) fn push(&mut self, b: u8) -> Progress {
+        self.bytes += 1;
+        if self.bytes > HEAD_LIMIT || (self.version.is_none() && self.line.len() >= LINE_LIMIT) {
+            return Progress::Reject;
+        }
+        if b != b'\n' {
+            if self.line.ends_with(b"\r") { return Progress::Reject; }
+            self.line.push(b);
+            return Progress::More;
+        }
+        if self.line.pop() != Some(b'\r') { return Progress::Reject; }
+        if let Some(version) = self.version {
+            if self.line.is_empty() {
+                if matches!(version, Version::V11) && !self.fields.host { return Progress::Reject; }
+                return Progress::Complete(version, std::mem::take(&mut self.raw_target));
+            }
+            self.count += 1;
+            if self.count > HEADER_LIMIT || !self.fields.accept(&self.line) { return Progress::Reject; }
+        } else if let Some((version, raw_target)) = request_line(&self.line) {
+            self.version = Some(version);
+            self.raw_target.extend_from_slice(raw_target);
+        } else {
+            return Progress::Reject;
+        }
+        self.line.clear();
+        Progress::More
+    }
+}
+
+fn serialize(status: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+    if body.len() > BODY_LIMIT { return None; }
+    let mut wire = status.to_vec();
+    wire.extend_from_slice(b"\r\nConnection: close\r\nContent-Length: ");
+    wire.extend_from_slice(body.len().to_string().as_bytes());
+    wire.extend_from_slice(b"\r\n\r\n");
+    wire.extend_from_slice(body);
+    Some(wire)
+}
+
+pub(super) fn response(version: Option<Version>) -> Option<Vec<u8>> {
+    match version {
+        Some(Version::V10) => serialize(b"HTTP/1.0 200 OK", b"OK\n"),
+        Some(Version::V11) => serialize(b"HTTP/1.1 200 OK", b"OK\n"),
+        None => serialize(b"HTTP/1.0 400 Bad Request", b"Bad Request\n"),
+    }
+}
+
+#[cfg(test)]
+fn parse(input: &[u8]) -> Progress {
+    let mut head = Head::new();
+    for &byte in input {
+        match head.push(byte) {
+            Progress::More => (),
+            decision => return decision,
+        }
+    }
+    Progress::More
+}
+
+#[test]
+fn raw_target_is_not_decoded_or_normalized() {
+    let result = parse(b"GET /a/../%2F?x=/?%20 HTTP/1.1\r\nHost:test\r\n\r\n");
+    let Progress::Complete(Version::V11, raw) = result else { panic!("expected a request") };
+    assert_eq!(raw.as_slice(), b"/a/../%2F?x=/?%20");
+}
+
+#[test]
+fn invalid_request_lines() {
+    let lines: &[&[u8]] = &[b"GET  / HTTP/1.0", b"GET /  HTTP/1.0", b"GET / HTTP/1.1 ",
+        b"GET\t/ HTTP/1.0", b"POST / HTTP/1.0", b"GET / HTTP/2.0", b"GET * HTTP/1.0",
+        b"GET / http/1.0", b"GET / HTTP/01.1", b"GET / HTTP/1.10", b"GET / HTTP/1.1\t",
+        b"GET http://x/ HTTP/1.0", b"GET /# HTTP/1.0", b"GET /% HTTP/1.0",
+        b"GET /%0g HTTP/1.0", b"GET /\xff HTTP/1.0", b"GET /\\ HTTP/1.0"];
+    for line in lines { assert!(request_line(line).is_none()); }
+}
+
+#[test]
+fn rejected_fields_and_framing() {
+    let fields: &[&[u8]] = &[b"", b"Host:\t ", b"Host:a\r\nHOST:b", b"Host :x", b":x",
+        b"Host:a\r\n Fold:x", b"Host:a\r\nX@:y", b"Host:a\r\nX:\x7f",
+        b"Host:a\r\nContent-Length:", b"Host:a\r\nContent-Length:1",
+        b"Host:a\r\nContent-Length:0,0", b"Host:a\r\nContent-Length:+0",
+        b"Host:a\r\nContent-Length:0\r\ncontent-length:0",
+        b"Host:a\r\nTRANSFER-ENCODING:", b"Host:a\r\nExpect:", b"Host:a\r\nUpgrade:"];
+    for field in fields {
+        let mut request = b"GET / HTTP/1.1\r\n".to_vec();
+        request.extend_from_slice(field);
+        request.extend_from_slice(b"\r\n\r\n");
+        assert!(matches!(parse(&request), Progress::Reject));
+    }
+    assert!(matches!(parse(b"GET / HTTP/1.0\n\n"), Progress::Reject));
+    assert!(matches!(parse(b"GET / HTTP/1.0\rX"), Progress::Reject));
+    assert!(matches!(parse(b"GET / HTTP/1.0\r\nHost:a\r\nHost:b\r\n\r\n"), Progress::Reject));
+    assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:\t000 \r\n\r\n"),
+        Progress::Complete(Version::V10, _)));
+}
+
+#[test]
+fn field_value_bytes() {
+    for byte in 0u8..=255 {
+        let mut fields = Fields::default();
+        let line = [b'X', b':', b'a', byte, b'z'];
+        assert_eq!(fields.accept(&line), byte == 9 || (byte >= 32 && byte < 127));
+    }
+    assert!(matches!(parse(b"GET / HTTP/1.1\r\nHost: \texample.test\t \r\nContent-Length: \t00 \t\r\n\r\n"),
+        Progress::Complete(Version::V11, _)));
+    assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:0 0\r\n\r\n"), Progress::Reject));
+    assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:0\t0\r\n\r\n"), Progress::Reject));
+}
+
+#[test]
+fn host_authority_is_bounded_and_unambiguous() {
+    assert!(valid_host(&vec![b'a'; 63]));
+    assert!(!valid_host(&vec![b'a'; 64]));
+    let mut longest_name = Vec::new();
+    for label_length in [63, 63, 63, 61] {
+        if !longest_name.is_empty() { longest_name.push(b'.'); }
+        longest_name.extend_from_slice(&vec![b'a'; label_length]);
+    }
+    assert_eq!(longest_name.len(), 253);
+    assert!(valid_host(&longest_name));
+    longest_name.push(b'a');
+    assert!(!valid_host(&longest_name));
+
+    let valid_hosts: &[&[u8]] = &[b"example.test", b"localhost:8080", b"127.0.0.1:65535",
+        b"service-1.example.test:0000000001", b"host:0"];
+    for &host in valid_hosts {
+        let mut request = b"GET / HTTP/1.1\r\nHost: ".to_vec();
+        request.extend_from_slice(host);
+        request.extend_from_slice(b"\r\n\r\n");
+        assert!(matches!(parse(&request), Progress::Complete(Version::V11, _)));
+    }
+
+    let invalid_hosts: &[&[u8]] = &[b"", b"example..test", b"-example.test", b"example-.test",
+        b"example.test:65536", b"example.test:", b"example.test:8:0", b"bad host",
+        b"[::1]", b"example.test,other.test"];
+    for &host in invalid_hosts {
+        let mut request = b"GET / HTTP/1.1\r\nHost: ".to_vec();
+        request.extend_from_slice(host);
+        request.extend_from_slice(b"\r\n\r\n");
+        assert!(matches!(parse(&request), Progress::Reject));
+    }
+}
+
+#[test]
+fn parser_stops_at_the_first_complete_head() {
+    assert!(matches!(
+        parse(b"GET / HTTP/1.0\r\n\r\nPOST /next HTTP/1.1\r\nHost: example.test\r\n\r\n"),
+        Progress::Complete(Version::V10, _)
+    ));
+}
+
+#[test]
+fn fixed_response_bytes() {
+    assert_eq!(response(Some(Version::V10)).unwrap().as_slice(),
+        b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Length: 3\r\n\r\nOK\n");
+    assert_eq!(response(Some(Version::V11)).unwrap().as_slice(),
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 3\r\n\r\nOK\n");
+    assert_eq!(response(None).unwrap().as_slice(),
+        b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n");
+}
+
+#[test]
+fn response_length_boundary() {
+    let body = vec![b'x'; BODY_LIMIT];
+    let wire = serialize(b"HTTP/1.0 200 OK", &body).unwrap();
+    let prefix = b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Length: 65536\r\n\r\n";
+    assert!(wire.starts_with(prefix));
+    assert_eq!(&wire[prefix.len()..], body.as_slice());
+    assert!(serialize(b"HTTP/1.0 200 OK", &vec![0; BODY_LIMIT + 1]).is_none());
+}
