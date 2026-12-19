@@ -5,7 +5,7 @@ These rules apply to everyone and every tool working in this repository.
 ## 1. Project scope
 
 - Fang is a Planned lightweight, high-performance HTTP web framework for Rattle. Take inspiration from Gin's simplicity and developer experience, not its internals.
-- Production-quality open source is a goal, not a readiness claim. Fang has documentation and documentation checks. Do not imply that a framework implementation, public API, examples, package, release, or Rattle build workflow exists.
+- Production-quality open source is a goal, not a readiness claim. Fang has documentation and documentation checks. The upstream Rattle toolchain baseline does not build Fang. Do not imply that a framework implementation, public API, examples, package, release, or Fang build workflow exists.
 - Follow explicit user requirements and verified repository facts. When instructions conflict or assumptions lack evidence, resolve them before proceeding. Use [PLAN.md](PLAN.md) as the canonical roadmap and [the docs index](docs/README.md) to find supporting documents.
 
 ## 2. Rattle
@@ -71,7 +71,7 @@ These rules apply to everyone and every tool working in this repository.
 
 - Perform all compilation, testing, formatting, linting, benchmarking, automated documentation validation, packaging, and release work on approved remote Linux CI runners only.
 - On a Mac, only edit, inspect, or perform Git operations. Do not use macOS CI runners, hosted or self-hosted.
-- Use standard GitHub-hosted `ubuntu-24.04` for documentation CI and the initial Rattle baseline attempt. Runner selection and hardware preflight do not establish toolchain compatibility. Before adding Fang source or Fang build configuration, bootstrap the compiler from source and verify the smoke program's output in remote CI, then merge the [Phase 1 baseline](PLAN.md#phase-1-remote-linux-ci-baseline). Pin versions where supported, make workflows reproducible, minimize permissions, and protect secrets.
+- Use standard GitHub-hosted `ubuntu-24.04` for documentation CI and the initial Rattle baseline. Pin the upstream revision and the action that installs the prebuilt compiler. Verify the pinned archive and compiler SHA-256 checksums during installation. Before adding Fang source or Fang build configuration, compile and run the upstream smoke program, verify its output in remote CI, and merge the [Phase 1 baseline](PLAN.md#phase-1-remote-linux-ci-baseline). Source bootstrap is not required. Pin versions where supported, make workflows reproducible, minimize permissions, and protect secrets.
 - Do not bypass failures. Report which checks ran and their actual remote results. Disclose unavailable or unrun checks without claiming success.
 
 ## 13. Workflow and review

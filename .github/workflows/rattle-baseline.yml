@@ -1,4 +1,4 @@
-name: Rattle runner preflight
+name: Rattle baseline
 
 on:
   pull_request:
@@ -7,36 +7,24 @@ permissions:
   contents: read
 
 jobs:
-  preflight:
-    name: Inspect bootstrap capacity (toolchain baseline not run)
+  smoke:
+    name: Compile and run upstream cat
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
-      - name: Check out pinned upstream requirements
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Install and verify the prebuilt Rattle toolchain
+        uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316 # v1.0.2
         with:
-          repository: anthropics/rattle
-          ref: 3237c1496bb7566637d2bacf51c67d8c984d4e56
-          persist-credentials: false
-      - name: Compare runner with upstream requirements
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '16'
+          cache-proofs: 'false'
+      - name: Verify the upstream smoke program echoes its input
         shell: bash
         run: |
-          os=$(uname -s)
-          arch=$(uname -m)
-          cpus=$(nproc)
-          mem_kib=$(awk '$1 == "MemTotal:" {print $2}' /proc/meminfo)
-          disk_bytes=$(df --output=avail -B1 . | awk 'NR == 2 {print $1}')
-          avx2=no
-          if grep -Eq '^flags[[:space:]]*:.*[[:space:]]avx2([[:space:]]|$)' /proc/cpuinfo; then
-            avx2=yes
-          fi
-          printf 'Rattle %s; %s %s; AVX2=%s; CPUs=%s; MemTotal=%s KiB; free disk=%s bytes\n' \
-            "$(git rev-parse HEAD)" "$os" "$arch" "$avx2" "$cpus" "$mem_kib" "$disk_bytes"
-          echo 'Upstream: x86-64 Linux, AVX2, 32 GiB RAM for bootstrap, about 10 GB disk for getting started.'
-          echo 'Reference bootstrap duration: 4–6 hours on 12 cores; hosted job limit: 6 hours.'
-          echo 'Toolchain baseline: NOT RUN (environment inspection only).'
-          if [[ $os != Linux || $arch != x86_64 || $avx2 != yes ]] ||
-             (( mem_kib < 32 * 1024 * 1024 || disk_bytes < 10000000000 )); then
-            echo '::error::Runner does not meet the bootstrap preflight thresholds. See measured values above.'
+          cd "$RATTLE_WORKSPACE"
+          output=$(echo hello | bazel run //tests/programs/cat)
+          if ! grep -Fxq -- hello <<< "$output"; then
+            echo '::error::Expected an exact hello line on standard output from the smoke program.'
             exit 1
           fi

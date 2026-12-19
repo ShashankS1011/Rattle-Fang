@@ -7,7 +7,7 @@ Fang is Planned, not implemented. The repository contains documentation and an i
 - There is no Fang source code.
 - There is no Fang public API or runtime.
 - There are no examples or getting-started guide.
-- There is no Fang build configuration, installable package, or Rattle toolchain CI.
+- There is no Fang build configuration or installable package.
 - There are no Fang releases.
 - Fang is not usable or deployable.
 
@@ -17,11 +17,18 @@ Documentation validation is implemented. The [documentation validation workflow]
 
 ## Rattle baseline
 
-Standard GitHub-hosted `ubuntu-24.04` is approved for the initial baseline attempt. Rattle revision `3237c1496bb7566637d2bacf51c67d8c984d4e56` [supports x86-64 Linux](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md). Getting started requires AVX2 and about 10 GB of disk. The [source bootstrap](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bootstrap/README.md) needs 32 GiB of RAM; upstream reports four to six hours on 12 cores. GitHub [lists the standard public Linux x64 runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) at 4 CPUs and 16 GB of RAM and [limits hosted jobs](https://docs.github.com/en/actions/reference/limits) to six hours.
+The [pinned upstream README](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md) lists x86-64 Linux, AVX2, 16 GiB of RAM, about 10 GB of disk, network access, GCC, and Bazelisk as prerequisites for getting started. The 32 GiB requirement and the four-to-six-hour estimate on 12 cores describe building the compiler from source, not running the prebuilt compiler. Standard GitHub-hosted `ubuntu-24.04` is approved for the initial baseline attempt; its ability to complete the smoke build is not yet verified.
 
-The [runner preflight](../.github/workflows/rattle-baseline.yml) reports the actual platform, AVX2 flag, CPU count, memory and free disk on pull requests. It fails on unsupported hardware or insufficient memory or disk. It neither builds the compiler nor runs a Rattle program.
+The [Rattle baseline workflow](../.github/workflows/rattle-baseline.yml) pins [`CS21B043/setup-rattle` at `904e1c6fca6a3562a1964d2b281451dd12ba0316`](https://github.com/CS21B043/setup-rattle/blob/904e1c6fca6a3562a1964d2b281451dd12ba0316/action.yml) and selects upstream Rattle revision `3237c1496bb7566637d2bacf51c67d8c984d4e56`. The action installs the compiler from the [unofficial `rattle-3237c1496` release](https://github.com/CS21B043/rattle-bench/releases/tag/rattle-3237c1496), whose tag points to [rattle-bench commit `d21b3b83f40ebed8be336708bba34515d7056074`](https://github.com/CS21B043/rattle-bench/commit/d21b3b83f40ebed8be336708bba34515d7056074). It checks the archive SHA-256 before extraction and the compiler SHA-256 before use:
 
-FANG-003 remains incomplete: there is no verified toolchain baseline. On sufficient approved capacity, extend CI to run the pinned upstream bootstrap through its final byte comparison, then run `echo hello | bazel run //tests/programs/cat` and check for `hello` on standard output. Fang source and Fang build configuration must wait until that baseline passes and is merged.
+- `rattle-3237c1496-x86_64-linux.tar.zst`: `05c736b843a8db2713e532f3c047bb35ba4d3f7d05e24341dc5c36dc4b74af8d`
+- `rattle` executable: `f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0`
+
+The publisher reports that the last two bootstrap stages match byte for byte, and the executable digest matches a separately reported build. The checksum checks verify byte identity against the pinned values; the publisher's build has no verified signature or Anthropic endorsement.
+
+On pull requests, the workflow runs `echo hello | bazel run //tests/programs/cat` in the matching upstream source workspace, which [pins Bazel to `9.3.1`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/.bazelversion). This compiles and runs the upstream program and requires an exact `hello` line on standard output. The workflow uses the installer's default 16 GiB of swap because proving the standard library can exceed 16 GiB of RAM. It does not bootstrap the compiler or cache Bazel proofs across runs.
+
+FANG-003 remains in progress: the revised smoke check has not yet passed on the approved runner. Fang source and Fang build configuration must wait until the baseline passes and is merged.
 
 ## Completed
 
