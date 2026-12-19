@@ -14,7 +14,7 @@ BACKTICKS = re.compile(r"`+")
 ANGLE_TARGET = re.compile(r"<((?:\\.|[^<>\\\n])*)>")
 HEADING = re.compile(r" {0,3}#{1,6}[ \t]+(.+?)\s*")
 THEMATIC_BREAK = re.compile(r" {0,3}([*_-])(?:[ \t]*\1){2,}[ \t]*")
-SETEXT_EQUALS = re.compile(r" {0,3}=+[ \t]*")
+SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
 
 
 def link_target(line, start):
@@ -129,7 +129,7 @@ def paragraphs(lines):
         ):
             yield first, paragraph
             paragraph = []
-        elif paragraph and SETEXT_EQUALS.fullmatch(content):
+        elif paragraph and SETEXT_UNDERLINE.fullmatch(content):
             yield first, paragraph
             paragraph = []
             continue
