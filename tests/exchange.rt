@@ -59,7 +59,7 @@ fn stalled_head_closes_without_response() -> io::Result<()> {
     })?;
     let mut response = Vec::new();
     match client.read_to_end(&mut response) {
-        Ok(()) => (),
+        Ok(_) => (),
         Err(error) if error.kind() == io::ErrorKind::ConnectionReset => (),
         Err(error) => return Err(error),
     }
