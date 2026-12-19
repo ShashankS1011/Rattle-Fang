@@ -71,7 +71,7 @@ These rules apply to everyone and every tool working in this repository.
 
 - Perform all compilation, testing, formatting, linting, benchmarking, automated documentation validation, packaging, and release work on approved remote Linux CI runners only.
 - On a Mac, only edit, inspect, or perform Git operations. Do not use macOS CI runners, hosted or self-hosted.
-- Documentation CI uses a standard GitHub-hosted Linux runner. It does not establish Rattle toolchain compatibility. Complete the Phase 1 baseline in the [project plan](PLAN.md) before adding Fang source or build configuration. Pin versions where supported, make workflows reproducible, minimize permissions, and protect secrets.
+- Use standard GitHub-hosted `ubuntu-24.04` for documentation CI and the initial Rattle baseline attempt. Runner selection and hardware preflight do not establish toolchain compatibility. Before adding Fang source or Fang build configuration, bootstrap the compiler from source and verify the smoke program's output in remote CI, then merge the [Phase 1 baseline](PLAN.md#phase-1-remote-linux-ci-baseline). Pin versions where supported, make workflows reproducible, minimize permissions, and protect secrets.
 - Do not bypass failures. Report which checks ran and their actual remote results. Disclose unavailable or unrun checks without claiming success.
 
 ## 13. Workflow and review

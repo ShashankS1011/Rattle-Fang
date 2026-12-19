@@ -1,0 +1,42 @@
+name: Rattle runner preflight
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Inspect bootstrap capacity (toolchain baseline not run)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out pinned upstream requirements
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: anthropics/rattle
+          ref: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          persist-credentials: false
+      - name: Compare runner with upstream requirements
+        shell: bash
+        run: |
+          os=$(uname -s)
+          arch=$(uname -m)
+          cpus=$(nproc)
+          mem_kib=$(awk '$1 == "MemTotal:" {print $2}' /proc/meminfo)
+          disk_bytes=$(df --output=avail -B1 . | awk 'NR == 2 {print $1}')
+          avx2=no
+          if grep -Eq '^flags[[:space:]]*:.*[[:space:]]avx2([[:space:]]|$)' /proc/cpuinfo; then
+            avx2=yes
+          fi
+          printf 'Rattle %s; %s %s; AVX2=%s; CPUs=%s; MemTotal=%s KiB; free disk=%s bytes\n' \
+            "$(git rev-parse HEAD)" "$os" "$arch" "$avx2" "$cpus" "$mem_kib" "$disk_bytes"
+          echo 'Upstream: x86-64 Linux, AVX2, 32 GiB RAM for bootstrap, about 10 GB disk for getting started.'
+          echo 'Reference bootstrap duration: 4–6 hours on 12 cores; hosted job limit: 6 hours.'
+          echo 'Toolchain baseline: NOT RUN (environment inspection only).'
+          if [[ $os != Linux || $arch != x86_64 || $avx2 != yes ]] ||
+             (( mem_kib < 32 * 1024 * 1024 || disk_bytes < 10000000000 )); then
+            echo '::error::Runner does not meet the bootstrap preflight thresholds. See measured values above.'
+            exit 1
+          fi

@@ -40,19 +40,20 @@ Complete this phase before adding any Fang source or build configuration. The ba
 
 The documentation runner does not satisfy the Rattle toolchain baseline. Confirm sufficient approved build capacity and pass the pinned toolchain smoke check before starting Fang source.
 
-- [ ] **FANG-002: Confirm the runner and Rattle revision** — Planned
+- [ ] **FANG-002: Confirm the runner and Rattle revision** — In progress
   - **Objective:** Establish a verified basis for the baseline workflow.
   - **Scope:** Obtain approval for a remote Linux runner environment and select a supported upstream Rattle revision.
   - **Dependencies:** FANG-001 and upstream documentation for the candidate revision.
   - **Deliverables:** The approved runner environment and selected revision, with relevant upstream toolchain and platform references.
   - **Acceptance:** Confirm the runner approval and review upstream evidence that the selected toolchain supports the runner platform.
+  - **Selection:** Standard GitHub-hosted `ubuntu-24.04` (Linux x64) is approved for the initial attempt only. The [pinned Rattle revision](https://github.com/anthropics/rattle/commit/3237c1496bb7566637d2bacf51c67d8c984d4e56) supports x86-64 Linux. See [runner and bootstrap requirements](docs/STATUS.md#rattle-baseline). Selection does not verify capacity.
 
-- [ ] **FANG-003: Verify the baseline workflow** — Planned
+- [ ] **FANG-003: Verify the baseline workflow** — In progress
   - **Objective:** Run reproducible baseline checks before Fang implementation starts.
   - **Scope:** Configure the remote Linux workflow for the verified toolchain without adding Fang source or build configuration.
   - **Dependencies:** FANG-002.
   - **Deliverables:** The workflow and instructions identifying the runner environment, version pins where supported, and how to add checks in later phases.
-  - **Acceptance:** A remote Linux CI run passes baseline checks against the selected toolchain. Review confirms reproducibility, minimal permissions, protected secrets, no macOS runners, and no failure bypasses.
+  - **Acceptance:** On the approved runner, bootstrap the pinned compiler from source and verify that the upstream `cat` smoke program reproduces its input. Hardware preflight alone does not count. Review confirms reproducibility, minimal permissions, protected secrets, no macOS runners, and no failure bypasses. Merge the passing baseline before adding Fang source or Fang build configuration.
 
 ### Phase 2: Core HTTP runtime
 
