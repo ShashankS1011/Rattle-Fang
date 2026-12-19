@@ -1,0 +1,112 @@
+# Fang project plan
+
+This is the canonical roadmap for Fang. See [Status](docs/STATUS.md) for what exists and [Design direction](docs/DESIGN.md) for planned capabilities. The [project standards](AGENTS.md) apply to every phase.
+
+## Task status
+
+Each task has a stable ID. Keep unfinished requirements in this plan and leave tasks unchecked until Done. Use Planned for work not started and In progress for work that has started but has not met its acceptance criteria. Mark a task Done only when its acceptance criteria, required implementation, tests, and documentation are complete, and any remote Linux CI checks required by that task have passed.
+
+## MVP
+
+The minimum viable product is Planned. It is the smallest Fang release with which a Rattle developer can build and run a minimal HTTP application. It must meet these conditions:
+
+- A Rattle project can depend on Fang and build against it using a mechanism verified against the selected upstream version. A package registry is not a prerequisite.
+- The application can start an HTTP server, route requests, and return responses from Rattle handlers. It can compose shared request processing and handle failures explicitly.
+- Remote Linux CI tests the supported surface and exercises at least one realistic example application.
+- A short getting-started guide covers only verified behavior, including relevant limitations.
+- A tagged release can be reproduced from remote Linux CI alone.
+
+## Tasks
+
+### Phase 0: Documentation scaffold
+
+- [x] **FANG-001: Establish the documentation scaffold** — Done
+  - **Objective:** Define the project scope, standards, and contribution process.
+  - **Scope:** Repository documentation only.
+  - **Dependencies:** Existing scaffold and confirmed project requirements.
+  - **Deliverables:** README, plan, project standards, Claude instruction pointer, contributor guide, docs index, status, and design direction.
+  - **Acceptance:** Inspect the scaffold for the listed documents, exact-case links, and separation of current facts from planned work. Confirm the scaffold adds no source, build configuration, or workflow. Remote CI is not required for this documentation scaffold.
+
+### Phase 1: Remote Linux CI baseline
+
+Complete this phase before adding any Fang source or build configuration. The baseline workflow must not depend on either.
+
+- [ ] **FANG-002: Confirm the runner and Rattle revision** — Planned
+  - **Objective:** Establish a verified basis for the baseline workflow.
+  - **Scope:** Obtain approval for a remote Linux runner environment and select a supported upstream Rattle revision.
+  - **Dependencies:** FANG-001 and upstream documentation for the candidate revision.
+  - **Deliverables:** The approved runner environment and selected revision, with relevant upstream toolchain and platform references.
+  - **Acceptance:** Confirm the runner approval and review upstream evidence that the selected toolchain supports the runner platform.
+
+- [ ] **FANG-003: Verify the baseline workflow** — Planned
+  - **Objective:** Run reproducible baseline checks before Fang implementation starts.
+  - **Scope:** Configure the remote Linux workflow for the verified toolchain without adding Fang source or build configuration.
+  - **Dependencies:** FANG-002.
+  - **Deliverables:** The workflow and instructions identifying the runner environment, version pins where supported, and how to add checks in later phases.
+  - **Acceptance:** A remote Linux CI run passes baseline checks against the selected toolchain. Review confirms reproducibility, minimal permissions, protected secrets, no macOS runners, and no failure bypasses.
+
+### Phase 2: Core HTTP runtime
+
+- [ ] **FANG-004: Verify HTTP runtime prerequisites** — Planned
+  - **Objective:** Define an HTTP subset that the selected toolchain can support.
+  - **Scope:** Verify networking and runtime behavior against the selected Rattle revision.
+  - **Dependencies:** FANG-003.
+  - **Deliverables:** A documented HTTP subset with resource limits and upstream constraints.
+  - **Acceptance:** Review the subset, limits, and constraints against upstream evidence. Verify any executable capability checks used as evidence in remote Linux CI.
+
+- [ ] **FANG-005: Implement a bounded HTTP exchange** — Planned
+  - **Objective:** Support a minimal HTTP request and response exchange.
+  - **Scope:** Connection handling, request parsing, and response writing for the verified subset.
+  - **Dependencies:** FANG-004.
+  - **Deliverables:** A minimal runtime, documentation of protocol behavior and limits, and exchange and rejection tests.
+  - **Acceptance:** Remote Linux CI verifies successful exchanges and rejection of malformed or oversized input at the documented limits.
+
+### Phase 3: Routing and handlers
+
+- [ ] **FANG-006: Verify consumption by a Rattle application** — Planned
+  - **Objective:** Make the runtime consumable by a separate Rattle project.
+  - **Scope:** Verify a dependency mechanism for the selected revision without requiring a registry.
+  - **Dependencies:** FANG-005.
+  - **Deliverables:** A documented dependency mechanism and a dependent-project build check.
+  - **Acceptance:** Remote Linux CI builds a separate Rattle project against Fang using the documented mechanism.
+
+- [ ] **FANG-007: Route requests to registered handlers** — Planned
+  - **Objective:** Let Rattle applications respond to requests through registered handlers.
+  - **Scope:** Method and path matching, handler access to request data, and response construction.
+  - **Dependencies:** FANG-006.
+  - **Deliverables:** A small routing and handler surface, public behavior documentation, and routing tests.
+  - **Acceptance:** Remote Linux CI verifies that a dependent application dispatches matched requests, returns handler responses, and handles unmatched requests as documented.
+
+### Phase 4: Middleware and error handling
+
+- [ ] **FANG-008: Compose middleware and handle failures** — Planned
+  - **Objective:** Compose shared request processing and give failures consistent, safe defaults.
+  - **Scope:** Middleware composition and ordering, explicit error handling, and safe default client-facing errors.
+  - **Dependencies:** FANG-007.
+  - **Deliverables:** Middleware and error handling behavior, documented guarantees and defaults, and integration and regression tests.
+  - **Acceptance:** Remote Linux CI verifies middleware ordering and documented failure behavior, including omission of sensitive details from default client-facing responses.
+
+### Phase 5: Examples, guides, and release
+
+- [ ] **FANG-009: Verify the example and getting-started guide** — Planned
+  - **Objective:** Demonstrate the smallest usable Fang application workflow.
+  - **Scope:** A realistic application and a short guide to verified behavior and its limitations.
+  - **Dependencies:** FANG-008.
+  - **Deliverables:** An executable example and an accurate getting-started guide.
+  - **Acceptance:** Remote Linux CI runs the application example and verifies the guide's executable examples. Review confirms the guide documents relevant limitations.
+
+- [ ] **FANG-010: Produce a reproducible tagged release** — Planned
+  - **Objective:** Release the verified MVP through remote Linux CI alone.
+  - **Scope:** Reproducible tagged release packaging and publication.
+  - **Dependencies:** FANG-009, approved release access, and an owner-approved license for an open-source release.
+  - **Deliverables:** A tagged release produced in remote Linux CI and documented reproduction instructions.
+  - **Acceptance:** Remote Linux CI produces and reproduces the release from its tag. Review confirms all MVP conditions are met.
+
+## MVP non-goals
+
+- Production readiness or support guarantees for Fang or Rattle.
+- Compatibility with Rust frameworks or packages.
+- Desktop, mobile, or graphical interfaces.
+- Hosting, deployment orchestration, or managed services.
+- Public API stability before the MVP is complete.
+- macOS builds.

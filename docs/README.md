@@ -1,0 +1,18 @@
+# Fang documentation
+
+Fang has no implementation. These documents describe what the repository contains, how the project operates, and what work is Planned.
+
+## Index
+
+| Document | Contents |
+| --- | --- |
+| [README](../README.md) | What Fang is and what this repository currently contains. |
+| [Project plan](../PLAN.md) | MVP definition, tasks, dependencies, and acceptance criteria. |
+| [Status](STATUS.md) | Factual current state of the repository and planned work. |
+| [Design direction](DESIGN.md) | Planned purpose, target qualities, feature areas, and non-goals. |
+| [Project standards](../AGENTS.md) | Engineering, review, and CI standards. |
+| [Contributor guide](../CONTRIBUTING.md) | Branch, commit, pull request, and merge workflow. |
+
+## Adding documentation
+
+Add pages only to document implemented behavior, defined plans, or project rules. Keep Planned work separate from current behavior. Use Tutorials, Guides, Concepts, and Reference when implemented features justify those categories. Link substantive new pages from this index and do not add placeholders.

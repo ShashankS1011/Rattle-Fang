@@ -1,0 +1,87 @@
+# Fang project standards
+
+These rules apply to everyone and every tool working in this repository.
+
+## 1. Project scope
+
+- Fang is a Planned lightweight, high-performance HTTP web framework for Rattle. Take inspiration from Gin's simplicity and developer experience, not its internals.
+- Production-quality open source is a goal, not a readiness claim. Fang currently has only documentation. Do not imply that code, a public API, examples, a package, a release, or CI exists.
+- Follow explicit user requirements and verified repository facts. When instructions conflict or assumptions lack evidence, resolve them before proceeding. Use [PLAN.md](PLAN.md) as the canonical roadmap and [the docs index](docs/README.md) to find supporting documents.
+
+## 2. Rattle
+
+- Rattle is not Rust. Do not assume Rust APIs, idioms, tooling, or framework patterns apply.
+- Before writing Rattle or relying on a language contract, read the [official Rattle guide](https://github.com/anthropics/rattle/blob/main/rattle/docs/GUIDE.md). Match the selected upstream revision and verify language, library, toolchain, and platform capabilities against upstream sources. Do not invent features or commands.
+
+## 3. Engineering priorities
+
+- Favor simplicity, correctness, readability, and maintainability. Make behavior explicit and prefer composition to special cases and speculative abstractions.
+- Make the smallest complete change that meets the requirement.
+
+### Dependencies
+
+- Verify new dependencies against the selected Rattle compiler, libraries, and upstream documentation. Assess necessity, maintenance, licensing, known vulnerabilities, and performance impact.
+- Prefer reliable existing implementations where suitable. Keep the dependency set minimal, justify each addition, pin versions where supported for reproducibility, and honor third-party licenses.
+
+## 4. Code quality
+
+- Write code, names, and comments in English. Use clear names, direct control flow, focused modules, and explicit error handling.
+- Remove unused, dead, and placeholder code. Use named constants for non-obvious values. Avoid global mutable state and unnecessary wrappers. Do not impose arbitrary file or function length limits.
+- Comment to explain non-obvious intent, invariants, or constraints, not to restate code. Omit decorative, AI-generated, personal, or history comments.
+
+## 5. Architecture
+
+- Keep responsibilities cohesive, boundaries clear, and dependencies deliberate. Avoid unnecessary coupling and dependency cycles.
+- Grow the architecture incrementally around real behavior. Do not create empty or speculative modules.
+
+## 6. Public API
+
+- Keep the public surface small and idiomatic for the verified Rattle version. Make common operations concise, name them consistently, and prefer composable operations with sensible, explicit defaults.
+- Document API guarantees, limits, ownership, lifecycle, concurrency, errors, and compatibility. Distinguish guarantees from internal choices. Do not break compatibility silently, promise stability before the plan allows it, or expose internals solely for tests.
+
+## 7. Performance
+
+- Prioritize correctness. Minimize unnecessary allocations, copies, synchronization, and blocking. Profile and benchmark before adding complex optimizations.
+- Use reproducible benchmarks for performance changes and investigate measurable regressions. Support performance, production, and platform claims with evidence. Document safety invariants, assumptions, and guarantees for any unsafe code.
+
+## 8. Security
+
+- Treat all HTTP input as untrusted. Account for malformed and oversized requests, resource exhaustion and leaks, path traversal, header injection, serialization risks, information disclosure, concurrency hazards, timeouts, and cancellation.
+- Use secure defaults where supported. Do not expose sensitive internal details in default client-facing errors. Document actual limits, known issues, and unsupported protections. Do not assume upstream verification or language guarantees make Fang safe to deploy.
+
+## 9. Testing
+
+- For changed behavior, test success, invalid input, boundaries, and failure as applicable. Add meaningful unit, integration, regression, public API, and documentation-example tests, and benchmarks where relevant.
+- Test observable behavior rather than internals. Keep tests deterministic. Do not weaken, disable, or suppress checks to make changes pass.
+
+## 10. Documentation
+
+- Write concise, active, technically accurate English. Omit marketing, emojis, filler, dates, authorship, conversation, chronology, decision logs, and AI logs.
+- Use the present tense for implemented behavior. Label unrealized work as Planned and keep it separate in the plan, status, or design documents.
+- Describe real behavior, limitations, and errors. Update affected docs with the change, use exact-case relative links for internal references, and exercise realistic executable examples in CI.
+
+## 11. Repository documentation structure
+
+- Keep canonical documentation in the repository without a private knowledge base dependency. Use [README](README.md) for the current project overview, [PLAN.md](PLAN.md) for the roadmap, [CONTRIBUTING.md](CONTRIBUTING.md) for contributor workflow, and [docs/](docs/README.md) for user documentation. Keep project standards here and `CLAUDE.md` as a pointer to this file.
+- Research mature frameworks and upstream Rattle and Anthropic repositories. Use their conventions as references, not templates or evidence of equivalent Rattle tooling.
+- Use Tutorials, Guides, Concepts, and Reference categories only when implemented material justifies them. Add examples only when they are executable. Do not create empty pages or directories or document nonexistent usage, APIs, or installation.
+- Use `SECURITY.md` for vulnerability reporting and supported release policy once a disclosure channel and release policy are verified. Defer changelog, code of conduct, and site configuration until justified. Add a license only with owner approval.
+
+## 12. CI and platform
+
+- Perform all compilation, testing, formatting, linting, benchmarking, automated documentation validation, packaging, and release work on approved remote Linux CI runners only.
+- On a Mac, only edit, inspect, or perform Git operations. Do not use macOS CI runners, hosted or self-hosted.
+- CI is Planned and no workflow exists. Complete the Phase 1 baseline in the [project plan](PLAN.md) before adding Fang source or build configuration. Pin versions where supported, make workflows reproducible, minimize permissions, and protect secrets.
+- Do not bypass failures. Report which checks ran and their actual remote results. Disclose unavailable or unrun checks without claiming success.
+
+## 13. Workflow and review
+
+- Inspect project instructions, relevant files, and checks. Verify upstream Rattle assumptions before relying on them.
+- Ask before major architecture changes, new dependencies, scope expansion, or license changes. Implement only the agreed scope and assess how it affects architecture and the public API.
+- Follow the [contribution workflow](CONTRIBUTING.md). Review the complete diff for correctness, architecture, public API, errors, resource ownership, concurrency, security, test quality, documentation, dependencies, and performance.
+- Address technical debt only when it materially affects quality. Record significant follow-up work as actionable tasks in [PLAN.md](PLAN.md). Do not mix unrelated refactoring into the change.
+
+## 14. Definition of done
+
+- All acceptance criteria are met, the agreed scope is implemented, appropriate tests and docs are in place, required remote Linux CI checks pass, and the roadmap reflects verified status. The diff contains no unrelated artifacts.
+- Disclose known limitations and missing verification. A contribution is Done only after merge.
