@@ -2,7 +2,7 @@
 
 ## Status
 
-This document describes the in-progress core exchange and planned capabilities, not a supported public API. The [project plan](../PLAN.md) defines scope and dependencies.
+This document describes the implemented core exchange and planned capabilities, not a supported public API. The [project plan](../PLAN.md) defines scope and dependencies.
 
 ## Purpose (Planned)
 
@@ -18,7 +18,7 @@ Planned: build a lightweight, high-performance HTTP web framework for Rattle. Ta
 
 ## Feature areas
 
-### Core HTTP exchange (In progress)
+### Core HTTP exchange (Implemented)
 
 The exchange uses blocking `std::net` TCP sockets and accepts one connection per `serve_one` call. Accept can block while idle. The selected upstream revision has no asynchronous network runtime; the exchange does not provide cancellation, graceful shutdown, or concurrent handling. Socket operations and socket drops require unconfined code. The baseline workflow runs the pinned upstream TCP loopback test as a toolchain capability check; it does not establish Fang HTTP behavior or resource bounds.
 
@@ -31,7 +31,7 @@ Field names are HTTP token bytes with no whitespace before the colon and are com
 - The request-head read deadline starts when `accept` returns; a separate five-second response-write deadline starts when the response is ready. Both use a monotonic clock across partial I/O. Per-call socket timeouts alone do not bound slow trickle input. Neither deadline covers `accept` or future handler execution.
 - A supported request receives `200 OK` in its request version. A non-`GET`, malformed, unsupported, or oversized request receives one fixed-text `HTTP/1.0 400 Bad Request` with body `Bad Request\n`; input bytes are never reflected. Responses include exact `Content-Length` and `Connection: close`. The exchange stops reading at the first complete head and does not parse trailing bytes as a body or another request. It does not drain trailing bytes to avoid an unbounded wait; closing with unread data may reset the TCP connection, so clients must not send a body or pipeline requests. Incomplete EOF, timeout, or transport failure closes without a response. A write failure after partial output can leave the peer with a truncated response.
 
-This core exchange is in progress and is not a supported API or production-readiness claim. Upstream Rattle does not guarantee that programs terminate or stay within resource bounds.
+This core exchange passed its proof-enabled protocol and loopback checks on GitHub-hosted Linux. It is not a supported public API or production-readiness claim. Upstream Rattle does not guarantee that programs terminate or stay within resource bounds.
 
 ### Routing and handlers (Planned)
 
