@@ -11,7 +11,7 @@ LINK_END = re.compile(r'''[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|
 
 
 def destinations(line):
-    for label in re.finditer(r"\[[^\]]*\]\(", line):
+    for label in re.finditer(r"\[[^\]]*\]\([ \t]*", line):
         start = label.end()
         depth = 1
         for index in range(start, len(line)):
@@ -34,20 +34,23 @@ def prose(lines):
     list_indent = 0
     previous_depth = 0
     for number, line in enumerate(lines, 1):
+        if fence:
+            container = re.match(rf"(?: {{0,3}}>[ \t]?){{{fence_depth}}}", line)
+            if container:
+                body = line[container.end():]
+                if not body.strip() or body.startswith(" " * fence_indent):
+                    if re.fullmatch(
+                        rf" {{0,3}}{fence[0]}{{{len(fence)},}}[ \t]*", body[fence_indent:]
+                    ):
+                        fence = ""
+                    continue
+            fence = ""
         prefix = re.match(r"(?: {0,3}>[ \t]?)*", line)[0]
         depth = prefix.count(">")
         body = line[len(prefix):]
         if depth != previous_depth:
             list_indent = 0
         previous_depth = depth
-        if fence:
-            if depth >= fence_depth and (not body.strip() or body.startswith(" " * fence_indent)):
-                if depth == fence_depth and re.fullmatch(
-                    rf" {{0,3}}{fence[0]}{{{len(fence)},}}[ \t]*", body[fence_indent:]
-                ):
-                    fence = ""
-                continue
-            fence = ""
         item = re.match(r" {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)", body)
         if item:
             list_indent = item.end()

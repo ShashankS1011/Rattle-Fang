@@ -31,13 +31,19 @@ with tempfile.TemporaryDirectory() as directory:
         ("Guide(v2).md#absent", "missing heading Guide(v2).md#absent"),
         ('Guide(v2).md#reference "Guide"', None),
         ('Missing(v2).md "Guide"', "no tracked file Missing(v2).md"),
+        (' Missing(v2).md "Guide"', "no tracked file Missing(v2).md"),
+        ("after-fence.md", "no tracked file after-fence.md"),
     ]:
-        page.write_text(f"[Guide]({link})\n", encoding="utf-8")
+        page.write_text(
+            "- ```md\n  > [Ignore](inside-fence.md)\n  ```\n\n"
+            f"[Guide]({link})\n",
+            encoding="utf-8",
+        )
         result = subprocess.run(
             [sys.executable, "-I", checker], cwd=root, text=True, capture_output=True
         )
         if diagnostic is None:
             result.check_returncode()
-        elif result.returncode != 1 or diagnostic not in result.stderr:
+        elif result.returncode != 1 or result.stderr.strip() != f"README.md:5: {diagnostic}":
             raise SystemExit(f"Unexpected result for {link}: {result}")
-        print(f"PASS {link}")
+        print(f"PASS {link!r}: {diagnostic or 'valid'}")
