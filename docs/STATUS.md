@@ -2,9 +2,9 @@
 
 ## Current state
 
-The framework is Planned. The repository contains [exchange source](../src/lib.rt), a [parser and serializer](../src/protocol.rt), and [loopback checks](../tests/exchange.rt). The [exchange workflow](../.github/workflows/exchange.yml) names the protocol and loopback targets explicitly.
+Fang is under development. The repository contains an in-progress [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), [loopback checks](../tests/exchange.rt), and a [pinned Linux workflow](../.github/workflows/exchange.yml).
 
-- The exchange is in progress; it is not a supported application API.
+- The exchange is undergoing remote verification and is not a supported application API.
 - There are no examples or getting-started guide.
 - There is no installable Fang package.
 - There are no Fang releases.
@@ -16,13 +16,13 @@ Documentation validation is implemented. The [documentation validation workflow]
 
 ### Exchange verification scope
 
-FANG-005 targets one bodyless origin-form GET per connection. Its acceptance criteria are HTTP/1.0 or HTTP/1.1, a 2 KiB request line and 8 KiB head (both including delimiters), at most 32 fields, and a 64 KiB response body ceiling. Success uses the request version; rejection uses a fixed HTTP/1.0 400 without echoing input. Neither outcome permits a second response on the connection.
+The in-progress FANG-005 implementation accepts one bodyless origin-form GET per connection. It supports HTTP/1.0 or HTTP/1.1, a 2 KiB request line and 8 KiB head (including delimiters), at most 32 fields, and a 64 KiB response body ceiling. It validates Host authorities against a narrow DNS-style grammar, rejects ambiguous framing and malformed input, and preserves request-target bytes. Success uses the request version and fixed body `OK\n`; rejection uses fixed HTTP/1.0 400 with body `Bad Request\n` and never reflects input. Responses include exact `Content-Length` and `Connection: close`.
 
-The read and write budgets are five seconds each, measured from acceptance and response preparation respectively. Neither bounds listener accept. Incomplete EOF and read failure must close the connection without a response; a write failure can leave a partial response. These are verification targets, not deployment guarantees.
+The read and write budgets are five seconds each, measured from accept return and response preparation respectively. Neither bounds listener accept or future handler execution. Incomplete EOF, timeout, and transport failure close the connection without a response; a write failure can leave a partial response. The exchange does not drain trailing bytes, so clients must not send a body or pipeline requests. These behaviors are under verification and are not deployment guarantees.
 
 ## Rattle baseline
 
-The [pinned upstream README](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md) lists x86-64 Linux, AVX2, 16 GiB of RAM, about 10 GB of disk, network access, GCC, and Bazelisk as prerequisites for getting started. The 32 GiB requirement and the four-to-six-hour estimate on 12 cores describe building the compiler from source, not running the prebuilt compiler. Standard GitHub-hosted `ubuntu-24.04` is approved for the initial baseline attempt; its ability to complete the smoke build is not yet verified.
+The [pinned upstream README](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md) lists x86-64 Linux, AVX2, 16 GiB of RAM, about 10 GB of disk, network access, GCC, and Bazelisk as prerequisites for getting started. The 32 GiB requirement and the four-to-six-hour estimate on 12 cores describe building the compiler from source, not running the prebuilt compiler. The baseline compile and run have passed on standard GitHub-hosted `ubuntu-24.04`.
 
 The [Rattle baseline workflow](../.github/workflows/rattle-baseline.yml) pins [`CS21B043/setup-rattle` at `904e1c6fca6a3562a1964d2b281451dd12ba0316`](https://github.com/CS21B043/setup-rattle/blob/904e1c6fca6a3562a1964d2b281451dd12ba0316/action.yml) and selects upstream Rattle revision `3237c1496bb7566637d2bacf51c67d8c984d4e56`. The action installs the compiler from the [unofficial `rattle-3237c1496` release](https://github.com/CS21B043/rattle-bench/releases/tag/rattle-3237c1496), whose tag points to [rattle-bench commit `d21b3b83f40ebed8be336708bba34515d7056074`](https://github.com/CS21B043/rattle-bench/commit/d21b3b83f40ebed8be336708bba34515d7056074). It checks the archive SHA-256 before extraction and the compiler SHA-256 before use:
 
@@ -31,9 +31,13 @@ The [Rattle baseline workflow](../.github/workflows/rattle-baseline.yml) pins [`
 
 The publisher reports that the last two bootstrap stages match byte for byte, and the executable digest matches a separately reported build. The checksum checks verify byte identity against the pinned values; the publisher's build has no verified signature or Anthropic endorsement.
 
-On pull requests, the workflow runs `echo hello | bazel run //tests/programs/cat` in the matching upstream source workspace, which [pins Bazel to `9.3.1`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/.bazelversion). This compiles and runs the upstream program and requires an exact `hello` line on standard output. The workflow pins 16 GiB of swap because proving the standard library can exceed 16 GiB of RAM. It does not bootstrap the compiler or cache Bazel proofs across runs.
+On pull requests, the workflow runs `echo hello | bazel run //tests/programs/cat` and `bazel test //tests/library/net:sockets_test` in the matching upstream source workspace, which [pins Bazel to `9.3.1`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/.bazelversion). The first compiles and runs the upstream program and requires an exact `hello` line on standard output; the second compiles and runs the upstream TCP loopback test with proofs enabled. The target is declared as a loopback `program_test` in the [network test BUILD file](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/library/net/BUILD.bazel); `program_test` uses `rattle_binary` without disabling proofs, and the [`proved` attribute defaults to `true`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bazel/proofs.bzl). The workflow pins 16 GiB of swap because proving the standard library can exceed 16 GiB of RAM. It does not bootstrap the compiler or cache Bazel proofs across runs.
 
-The [baseline run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50546255282) passed on `ubuntu-24.04`: the installer verified both pinned hashes, and the upstream `cat` target compiled and ran with the expected output. The [documentation run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50546255283) also passed. Future Rattle checks should use the existing pinned installer and add their build or test steps after installation; the compiler is not bootstrapped in CI. The baseline does not build Fang. Fang source and Fang build configuration may start after this baseline is merged.
+The [baseline run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50547399952) passed on `ubuntu-24.04`: the installer verified both pinned hashes, and the upstream `cat` target compiled and ran with the expected output. The [documentation run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50547400055) also passed. PR #3 merged as `3e06a2fa9f3831c3aac6e3187c929fa2a93a7b66`. Future Rattle checks use the same pinned installer; CI does not bootstrap the compiler. This baseline does not build Fang.
+
+## HTTP runtime prerequisites
+
+FANG-004 is complete. The selected upstream [`std::net` implementation](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/third_party/rust/std/src/net/tcp.rt) includes blocking TCP listener/stream APIs, and its [socket options](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/third_party/rust/std/src/net/socket/options.rt) include per-call timeouts. The [network test target](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/library/net/BUILD.bazel) is marked for loopback, and the baseline workflow runs it with proofs enabled. This verifies TCP toolchain support only, not Fang HTTP behavior or resource bounds. Rattle's [guide](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/GUIDE.md) documents unconfined I/O and warns that verified programs can still block, run forever, or exceed resource bounds; Fang must enforce protocol limits explicitly.
 
 ## Completed
 
@@ -46,8 +50,7 @@ The [baseline run](https://github.com/hvckfy/Rattle-Fang/actions/runs/5054625528
 
 The [project plan](../PLAN.md) defines the sequence:
 
-- In progress: runner selection and Rattle toolchain CI baseline (FANG-002 and FANG-003).
-- In progress: bounded HTTP exchange in Rattle.
+- In progress: bounded HTTP exchange in Rattle (FANG-005).
 - Planned: routing, handlers, middleware, and error handling.
 - Planned: examples, a getting-started guide, and a reproducible release.
 

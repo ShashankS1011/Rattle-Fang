@@ -53,16 +53,16 @@ Documentation checks do not verify the Rattle toolchain. Pass and merge the pinn
   - **Scope:** Configure the remote Linux workflow for the selected prebuilt toolchain without adding Fang source or build configuration.
   - **Dependencies:** FANG-002.
   - **Deliverables:** The workflow and instructions identifying the runner environment, version pins where supported, and how to add checks in later phases.
-  - **Acceptance:** On the approved runner, the pinned installer verifies the prebuilt archive and compiler SHA-256 checksums. The upstream `cat` smoke program compiles and runs in the matching source workspace, reproducing `hello` on standard output. The [baseline run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50546255282) and [documentation run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50546255283) pass. Review confirms reproducibility, minimal permissions, no secrets, no macOS runners, and no failure bypasses. The passing baseline is merged before Fang source or Fang build configuration is added.
+  - **Acceptance:** On the approved runner, the pinned installer verifies the prebuilt archive and compiler SHA-256 checksums. The upstream `cat` smoke program compiles and runs in the matching source workspace, reproducing `hello` on standard output. Documentation CI passes. Review confirms reproducibility, minimal permissions, no secrets, no macOS runners, and no failure bypasses. The passing baseline is merged before Fang source or Fang build configuration is added.
 
 ### Phase 2: Core HTTP runtime
 
-- [ ] **FANG-004: Verify HTTP runtime prerequisites** — Planned
+- [x] **FANG-004: Verify HTTP runtime prerequisites** — Done
   - **Objective:** Define an HTTP subset that the selected toolchain can support.
   - **Scope:** Verify networking and runtime behavior against the selected Rattle revision.
   - **Dependencies:** FANG-003.
-  - **Deliverables:** A documented HTTP subset with resource limits and upstream constraints.
-  - **Acceptance:** Review the subset, limits, and constraints against upstream evidence. Verify any executable capability checks used as evidence in remote Linux CI.
+  - **Deliverables:** A documented HTTP subset with request and response limits, timeout behavior, and upstream constraints.
+  - **Acceptance:** Review the subset, limits, proof constraints, and failure behavior against pinned upstream evidence. On the approved runner, compile and run the pinned upstream TCP loopback test with proofs enabled. The merged prerequisite workflow passes checksum validation, the upstream `cat` smoke, and `//tests/library/net:sockets_test` theorem/verdict checks.
 
 - [ ] **FANG-005: Implement a bounded HTTP exchange** — In progress
   - **Objective:** Support a minimal HTTP request and response exchange.
