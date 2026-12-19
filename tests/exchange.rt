@@ -28,33 +28,42 @@ fn successful_exchange() -> io::Result<()> {
 }
 
 fn rejected_exchange() -> io::Result<()> {
-    check(b"POST / HTTP/1.0\r\n\r\n", BAD)?;
+    check(b"POST / HTTP/1.0\r\n", BAD)?;
     check(b"GET / HTTP/1.1\r\n\r\n", BAD)?;
-    check(b"GET / HTTP/1.0\r\nContent-Length: 1\r\n\r\n", BAD)?;
+    check(b"GET / HTTP/1.0\r\nContent-Length: 1\r\n", BAD)?;
     check(b"GET / HTTP/1.0\r\nX: incomplete", b"")
 }
 
 fn stalled_head_closes_without_response() -> io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
+    let mut client = TcpStream::connect(address)?;
+    client.write_all(b"G")?;
+    client.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut sender = client.try_clone()?;
     let elapsed = thread::scope(|scope| -> io::Result<Duration> {
-        let sender = scope.spawn(move || -> io::Result<Vec<u8>> {
-            let mut client = TcpStream::connect(address)?;
-            for &byte in b"GET /" {
-                if client.write_all(&[byte]).is_err() { break; }
+        let sender = scope.spawn(move || -> io::Result<()> {
+            for &byte in b"ET /" {
                 thread::sleep(Duration::from_secs(1));
+                if sender.write_all(&[byte]).is_err() { break; }
             }
             thread::sleep(Duration::from_secs(7));
-            let mut response = Vec::new();
-            let _ = client.read_to_end(&mut response);
-            Ok(response)
+            let _ = sender.shutdown(Shutdown::Write);
+            Ok(())
         });
         let start = Instant::try_now()?;
         fang::serve_one(&listener)?;
         let elapsed = Instant::try_now()?.checked_duration_since(start).unwrap();
-        assert!(sender.join().unwrap()?.is_empty());
+        sender.join().unwrap()?;
         Ok(elapsed)
     })?;
+    let mut response = Vec::new();
+    match client.read_to_end(&mut response) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::ConnectionReset => (),
+        Err(error) => return Err(error),
+    }
+    assert!(response.is_empty());
     assert!(elapsed >= Duration::from_secs(4));
     assert!(elapsed < Duration::from_secs(8));
     Ok(())
@@ -67,7 +76,7 @@ fn size_boundaries() -> io::Result<()> {
         let suffix = b" HTTP/1.0\r\n";
         line.resize(2048 + extra - suffix.len(), b'a');
         line.extend_from_slice(suffix);
-        line.extend_from_slice(b"\r\n");
+        if extra == 0 { line.extend_from_slice(b"\r\n"); }
         check(&line, expected)?;
 
         let mut head = b"GET / HTTP/1.0\r\nX:".to_vec();
@@ -77,7 +86,7 @@ fn size_boundaries() -> io::Result<()> {
 
         let mut fields = b"GET / HTTP/1.0\r\n".to_vec();
         for _ in 0..32 + extra { fields.extend_from_slice(b"X:\r\n"); }
-        fields.extend_from_slice(b"\r\n");
+        if extra == 0 { fields.extend_from_slice(b"\r\n"); }
         check(&fields, expected)?;
     }
     Ok(())

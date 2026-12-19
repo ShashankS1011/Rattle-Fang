@@ -282,6 +282,18 @@ fn field_value_bytes() {
 
 #[test]
 fn host_authority_is_bounded_and_unambiguous() {
+    assert!(valid_host(&vec![b'a'; 63]));
+    assert!(!valid_host(&vec![b'a'; 64]));
+    let mut longest_name = Vec::new();
+    for label_length in [63, 63, 63, 61] {
+        if !longest_name.is_empty() { longest_name.push(b'.'); }
+        longest_name.extend_from_slice(&vec![b'a'; label_length]);
+    }
+    assert_eq!(longest_name.len(), 253);
+    assert!(valid_host(&longest_name));
+    longest_name.push(b'a');
+    assert!(!valid_host(&longest_name));
+
     let valid_hosts: &[&[u8]] = &[b"example.test", b"localhost:8080", b"127.0.0.1:65535",
         b"service-1.example.test:0000000001", b"host:0"];
     for &host in valid_hosts {
@@ -300,6 +312,14 @@ fn host_authority_is_bounded_and_unambiguous() {
         request.extend_from_slice(b"\r\n\r\n");
         assert!(matches!(parse(&request), Progress::Reject));
     }
+}
+
+#[test]
+fn parser_stops_at_the_first_complete_head() {
+    assert!(matches!(
+        parse(b"GET / HTTP/1.0\r\n\r\nPOST /next HTTP/1.1\r\nHost: example.test\r\n\r\n"),
+        Progress::Complete(Version::V10, _)
+    ));
 }
 
 #[test]
