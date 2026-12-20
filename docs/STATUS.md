@@ -2,13 +2,13 @@
 
 ## Current state
 
-Fang is under development. Its [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), [routing and middleware](../src/routing.rt), and consumer [health example](../tests/consumer/health_example.rt) passed the pinned Linux workflow.
+Fang is an experimental framework under development. Its [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), [routing and middleware](../src/routing.rt), and consumer [health example](../tests/consumer/health_example.rt) passed the pinned Linux workflow.
 
 - The exchange, routing, and middleware are verified but are not supported or stable application APIs.
 - The [getting-started guide](GETTING_STARTED.md) covers the verified downstream health endpoint example. The example and API do not imply production suitability or API stability.
 - There is no installable Fang package.
 - FANG-010 is In progress. The [source release workflow](../.github/workflows/release.yml) targets `v0.1.0`; its [hosted reproduction procedure](../CONTRIBUTING.md#reproduce-the-source-release) distinguishes PR checks from verification of the published assets. Required tag protection is not verified, so no release tag has been pushed.
-- Fang is not usable or deployable.
+- Fang can execute a one-shot routed loopback exchange, but cannot yet run a standalone application server. It is not production-ready or recommended for deployment.
 
 Upstream [Rattle](https://github.com/anthropics/rattle) is a research preview and warns against using it for production use cases.
 
@@ -92,5 +92,10 @@ The [project plan](../PLAN.md) defines the sequence:
 - Complete: middleware and recoverable request errors (FANG-008).
 - Complete: executable example and getting-started guide (FANG-009).
 - In progress: a reproducible source-only `v0.1.0` release under the owner-approved Apache-2.0 license (FANG-010); publication awaits verified tag protection.
+- In progress: bounded fixed-length request bodies (FANG-012).
+- Planned: response/request metadata and helpers, dynamic routes/groups, and bounded JSON handling (FANG-013–015).
+- Planned: a continuous standalone server and bounded concurrent lifecycle (FANG-016, FANG-019).
+- Planned: scoped state/middleware and explicit security policies (FANG-017–018, FANG-022).
+- Planned: persistent HTTP/1, chunked bodies, streaming/SSE, files/uploads, transport evaluation, and performance baselines (FANG-020–027).
 
-No framework item is available until it is implemented, documented, and verified by remote Linux CI.
+See the [Gin-referenced feature-parity matrix and acceptance criteria](../PLAN.md#framework-feature-parity-matrix). Planned items are not current capabilities; they become implemented only after the required hosted checks pass.
