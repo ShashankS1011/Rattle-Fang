@@ -21,12 +21,13 @@ on:
   workflow_dispatch:
     inputs:
       matrix:
-        description: Routine, extended, or separate manual batch diagnostics
+        description: Comparison matrix or separate manual diagnostics
         type: choice
         options:
           - routine
           - extended
           - diagnostic
+          - listener
         default: routine
 
 permissions:
@@ -38,7 +39,7 @@ defaults:
 
 jobs:
   benchmark:
-    name: ${{ inputs.matrix == 'diagnostic' && 'Manual batch diagnostics' || 'benchmark' }}
+    name: ${{ inputs.matrix == 'listener' && 'Stock listener observation' || inputs.matrix == 'diagnostic' && 'Manual batch diagnostics' || 'benchmark' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -118,7 +119,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ${{ inputs.matrix == 'diagnostic' && 'fang-batch-diagnostics' || 'fang-benchmarks' }}-${{ github.run_attempt }}
+          name: ${{ inputs.matrix == 'listener' && 'fang-listener-observations' || inputs.matrix == 'diagnostic' && 'fang-batch-diagnostics' || 'fang-benchmarks' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/benchmark-output/
           retention-days: 30
           if-no-files-found: ignore
