@@ -41,5 +41,5 @@ pub(super) fn dispatch(routes: &[Route], middleware: &[Middleware], request: &Re
             return (route.handler)(request);
         }
     }
-    Ok(Response { status: Status::NotFound, body: b"Not Found\n".to_vec() })
+    Response::new(Status::NotFound, b"Not Found\n".to_vec()).ok_or("invalid not-found response")
 }

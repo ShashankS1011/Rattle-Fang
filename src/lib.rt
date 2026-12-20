@@ -62,7 +62,7 @@ fn exchange(mut stream: TcpStream, start: Instant, routes: Option<&[Route]>, mid
     let wire = match decision {
         Progress::Complete(version, request) => match routes {
             Some(routes) => match routing::dispatch(routes, middleware, &request) {
-                Ok(response) => protocol::handler_response(version, response.status, &response.body, request.method()),
+                Ok(response) => protocol::handler_response(version, &response, request.method()),
                 Err(_) => protocol::internal_error(version, request.method() == b"HEAD"),
             },
             None => protocol::response(Some(version)),
