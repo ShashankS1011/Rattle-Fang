@@ -72,6 +72,8 @@ Per-request timelines are available for the three traced samples, including the 
 
 This run does not vary the listener backlog: the pinned `TcpListener::bind` implementation uses a fixed request of 128 and exposes no supported backlog argument or setter. The concurrent accept loop repeatedly calls nonblocking `accept` and admits or closes each result until `WouldBlock`; it does not stop after a fixed batch. Further accept-drain work should first measure accept-to-accept cadence, queue-lock wait, dispatch/handoff time, worker dequeue time, and poll wait separately. A bounded batch is justified only if these measurements show that lock reacquisition or handoff limits draining; it must not add an artificial wait to the current hot path.
 
+The [Fang source pin](../docs/STATUS.md#fang-rattle-source-dependency) allows a backlog argument on the initial listen while retaining the default request of 128. The [hosted listener check](check-listen-backlog.py) covers configuration independently of the timed workloads. The stock-listener result above remains historical evidence and does not establish a performance benefit from changing the backlog.
+
 ## Current-poll accept diagnostic
 
 The manual `accept` matrix defines an experiment, not a result. Two detached source trees start at the same commit. Only the probe tree receives [the recorder patch](accept-trace.patch); each builds `//:fang_server` from its own `benchmarks` workspace. The artifact includes per-arm build logs, `accept-provenance.log` (revision, workflow identity, patch, workflow, harness, test, documentation, build-file, and server-source hashes), binary digests, and runner details. Neither arm changes the requested listener backlog or introduces a wait between successful accepts.

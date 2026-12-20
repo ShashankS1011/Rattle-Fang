@@ -2,7 +2,7 @@
 
 use fang::{ConcurrentConfig, Request, RequestError, Response, Route, RouterBuilder, Server, ServerConfig, Status};
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -61,6 +61,7 @@ fn exercise_clients(address: &SocketAddr) -> io::Result<()> {
 
 fn serve_until_idle_stop() -> io::Result<()> {
     let mut config = ServerConfig::default();
+    config.listen_backlog = 4096;
     config.request_body_limit = 2;
     config.response_body_limit = 2;
     config.idle_timeout = Duration::from_millis(250);
@@ -419,7 +420,36 @@ fn persistent_lifecycle(compiled: bool) -> io::Result<()> {
     })
 }
 
+fn listen_backlog_limits() -> io::Result<()> {
+    struct ResolveError;
+    impl ToSocketAddrs for ResolveError {
+        type Iter = std::iter::Once<SocketAddr>;
+
+        fn to_socket_addrs(&self) -> io::Result<Self::Iter> {
+            Err(io::ErrorKind::AddrNotAvailable.into())
+        }
+    }
+
+    assert_eq!(ServerConfig::default().listen_backlog, 128);
+    for backlog in [0, i32::MAX as u32] {
+        let config = ServerConfig { listen_backlog: backlog, ..ServerConfig::default() };
+        assert_ne!(Server::bind(LOOPBACK, config)?.local_addr()?.port(), 0);
+    }
+    assert!(matches!(Server::bind(ResolveError, ServerConfig::default()),
+        Err(error) if error.kind() == io::ErrorKind::AddrNotAvailable));
+    for backlog in [0x8000_0000, u32::MAX] {
+        let config = ServerConfig { listen_backlog: backlog, ..ServerConfig::default() };
+        assert!(matches!(Server::bind(ResolveError, config),
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+        let config = ServerConfig { listen_backlog: backlog, ..ServerConfig::default() };
+        assert!(matches!(Server::bind_with_keep_alive(ResolveError, config, 2),
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
+    listen_backlog_limits()?;
     let mut invalid = ServerConfig::default();
     invalid.request_body_limit = 0;
     assert!(matches!(Server::bind(LOOPBACK, invalid), Err(e) if e.kind() == io::ErrorKind::InvalidInput));

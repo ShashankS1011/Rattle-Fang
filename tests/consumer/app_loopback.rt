@@ -183,7 +183,7 @@ fn concurrent_clients(address: &SocketAddr) -> io::Result<()> {
 }
 
 fn concurrent_app() -> io::Result<()> {
-    let app = health_app()?;
+    let app = health_app()?.with_server_config(ServerConfig { listen_backlog: 4096, ..ServerConfig::default() });
     let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     let stop = AtomicBool::new(false);
     thread::scope(|scope| -> io::Result<()> {
@@ -224,6 +224,9 @@ fn concurrent_app() -> io::Result<()> {
     assert!(App::new().run_concurrent_on("127.0.0.1:not-a-port", &stop, limits()).is_err());
     let occupied = TcpListener::bind("127.0.0.1:0")?;
     assert_eq!(App::new().run_concurrent_on(occupied.local_addr()?, &stop, limits()).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    let config = ServerConfig { listen_backlog: u32::MAX, ..ServerConfig::default() };
+    assert_eq!(App::new().with_server_config(config).run_concurrent_on(occupied.local_addr()?, &stop, limits())
+        .unwrap_err().kind(), io::ErrorKind::InvalidInput);
     App::new().run_concurrent_on("127.0.0.1:0", &stop, limits())
 }
 
@@ -277,6 +280,9 @@ fn main() -> io::Result<()> {
     assert!(matches!(Response::text(&large), Err(ApplicationError::Internal)));
     let occupied = TcpListener::bind("127.0.0.1:0")?;
     assert_eq!(App::new().run_on(occupied.local_addr()?).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    let config = ServerConfig { listen_backlog: u32::MAX, ..ServerConfig::default() };
+    assert_eq!(App::new().with_server_config(config).run_on(occupied.local_addr()?).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput);
     let mut invalid = App::new();
     for c in [b'A', b'B', b'C'] { invalid.route(&vec![c; 800], b"/", handler)?; }
     assert_eq!(invalid.run_on(occupied.local_addr()?).unwrap_err().kind(), io::ErrorKind::InvalidInput);

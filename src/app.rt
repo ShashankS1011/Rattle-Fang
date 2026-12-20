@@ -9,13 +9,20 @@ const REQUESTS_PER_CONNECTION: usize = 100;
 /// Owned setup for a compiled router. Registration errors leave earlier routes intact.
 pub struct App {
     builder: RouterBuilder,
+    config: ServerConfig,
 }
 
 fn invalid_route(reason: RequestError) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, reason) }
 
 impl App {
     /// Start with no routes, middleware, or open listener.
-    pub fn new() -> Self { Self { builder: RouterBuilder::new(&[]) } }
+    pub fn new() -> Self { Self { builder: RouterBuilder::new(&[]), config: ServerConfig::default() } }
+
+    /// Set the server configuration used by the run methods. It is validated at bind time.
+    pub fn with_server_config(mut self, config: ServerConfig) -> Self {
+        self.config = config;
+        self
+    }
 
     /// Register an explicit, case-sensitive method and compiled path pattern.
     pub fn route<F>(&mut self, method: &[u8], pattern: &[u8], handler: F) -> io::Result<()>
@@ -80,15 +87,20 @@ impl App {
 
     /// Compile before binding, then serve serially with bounded keep-alive.
     pub fn run_on<A: ToSocketAddrs>(self, address: A) -> io::Result<()> {
-        let router = self.into_router()?;
-        let server = Server::bind_with_keep_alive(address, ServerConfig::default(), REQUESTS_PER_CONNECTION)?;
+        let (router, server) = self.compile_and_bind(address)?;
         server.run_with_router(&router, &AtomicBool::new(false))
     }
 
     /// Compile and bind as in `run_on`, then serve on bounded workers until stop or error.
     pub fn run_concurrent_on<A: ToSocketAddrs>(self, address: A, stop: &AtomicBool, limits: ConcurrentConfig) -> io::Result<()> {
-        let router = self.into_router()?;
-        let server = Server::bind_with_keep_alive(address, ServerConfig::default(), REQUESTS_PER_CONNECTION)?;
+        let (router, server) = self.compile_and_bind(address)?;
         server.run_concurrent(&router, stop, limits)
+    }
+
+    fn compile_and_bind<A: ToSocketAddrs>(self, address: A) -> io::Result<(Router, Server)> {
+        let Self { builder, config } = self;
+        let router = builder.build().map_err(invalid_route)?;
+        let server = Server::bind_with_keep_alive(address, config, REQUESTS_PER_CONNECTION)?;
+        Ok((router, server))
     }
 }

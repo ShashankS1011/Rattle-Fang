@@ -3,7 +3,7 @@ set -euo pipefail
 
 log=$(mktemp)
 trap 'rm -f -- "$log"' EXIT
-if bazel build --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false \
+if bazel build --sandbox_default_allow_network=false \
     //:borrowed_capture >"$log" 2>&1; then
     echo "Fang accepted a handler borrowing non-static registration data" >&2
     exit 1

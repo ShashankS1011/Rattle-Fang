@@ -140,16 +140,20 @@ jobs:
           python3 -I scripts/test-check-docs.py
           python3 -I scripts/check-docs.py
       - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316 # v1.0.2
+        id: rattle
         with:
           commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
-          sources: 'true'
+          sources: 'false'
           swap-gb: '16'
           cache-proofs: 'false'
       - name: Verify the archived runtime and dependent consumer
         working-directory: ${{ runner.temp }}/fang-v0.1.0
         shell: bash
+        env:
+          RATTLE_COMPILER: ${{ steps.rattle.outputs.rattle }}
         run: |
-          options=(--override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false)
+          bash scripts/configure-rattle-compiler.sh "$RATTLE_COMPILER"
+          options=(--sandbox_default_allow_network=false)
           test "$(bazel --version)" = "bazel $(cat .bazelversion)"
           bazel test "${options[@]}" --test_output=errors //:protocol_test //tests:exchange_loopback_test
           bazel shutdown

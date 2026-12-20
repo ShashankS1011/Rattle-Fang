@@ -7,3 +7,11 @@ local_path_override(
     module_name = "fang",
     path = "..",
 )
+
+# Bzlmod ignores overrides in dependencies. Keep this in sync with Fang's pin.
+git_override(
+    module_name = "rattle",
+    remote = "https://github.com/hvckfy/rattle.git",
+    commit = "262290d69281dec880152565dd36344197a6bf46",
+    strip_prefix = "rattle",
+)

@@ -478,6 +478,7 @@ def metadata(cpus, binaries, output):
     return {
         "fang_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         "rattle_commit": os.environ["RATTLE_COMMIT"],
+        "rattle_source_commit": "262290d69281dec880152565dd36344197a6bf46",
         "bazel_version": subprocess.check_output(["bazel", "--version"], text=True).strip(),
         "go_version": subprocess.check_output(["go", "version"], text=True).strip(),
         "gin_version": "v1.12.0",
@@ -742,10 +743,10 @@ def main():
             report["metadata"].update(binaries=binary_identity(binaries), fang_proofs=True,
                                       gin_build_flags=["-mod=readonly", "-trimpath"], client_build_flags=["-trimpath"])
             report["metadata"]["fang_requested_backlog"] = {
-                "requested": 128, "evidence_kind": "pinned upstream stdlib source",
-                "repository": "https://github.com/anthropics/rattle",
-                "commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
-                "path": "rattle/library/third_party/rust/std/src/net/tcp.rt",
+                "requested": 128, "evidence_kind": "Fang ServerConfig default",
+                "repository": "https://github.com/hvckfy/Rattle-Fang",
+                "commit": report["metadata"]["fang_commit"],
+                "path": "src/server.rt",
                 "observed_syscall_argument": False,
             }
             report["send_q_calibration"] = calibrate_send_q()

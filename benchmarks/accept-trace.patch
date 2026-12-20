@@ -53,7 +53,7 @@
 +    }
 +}
 +
- /// Per-connection limits. Both byte caps must be in 1..=65536. Timeouts
+ /// Listener and per-connection limits. Both byte caps must be in 1..=65536. Timeouts
  /// must be positive and no longer than 24 hours.
  /// Defaults: 65,536 bytes for each cap and five seconds for each timeout.
 @@ -73,5 +121,5 @@

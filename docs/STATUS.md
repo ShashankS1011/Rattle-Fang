@@ -28,24 +28,24 @@ The read and write budgets are five seconds each, measured from accept return an
 
 FANG-006 is complete. The [consumer fixture](../tests/consumer/MODULE.bazel) is a separate Bazel root module inside the Fang checkout. It declares `fang` and `rattle` dependencies and resolves `fang` to the checkout through `local_path_override` at `../..`, relative to the consumer root. For a project outside the Fang checkout, set the override path to the Fang checkout instead. The [consumer target](../tests/consumer/BUILD.bazel) depends on `@fang//:fang` and `@rattle//library/std`.
 
-The [consumer CI job](../.github/workflows/exchange.yml) uses the [pinned Rattle setup](#rattle-baseline) on GitHub-hosted `ubuntu-24.04`. The setup provides `RATTLE_WORKSPACE`, the absolute path to the pinned checkout's `rattle/` module with the verified prebuilt compiler. From the Fang checkout, the build steps are:
+The [consumer CI job](../.github/workflows/exchange.yml) supplies the [pinned Rattle source and compiler](#fang-rattle-source-dependency) on GitHub-hosted `ubuntu-24.04`. After compiler setup, the build steps from the Fang checkout are:
 
 ```sh
 cd tests/consumer
 bazel --version # Must report bazel 9.3.1.
-bazel build --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false //:consumer
+bazel build --sandbox_default_allow_network=false //:consumer
 test -f bazel-bin/consumer
 test -x bazel-bin/consumer
 ```
 
-The override supplies Rattle to both the consumer and Fang; neither Fang nor Rattle needs a registry entry. Bazel may still fetch upstream build dependencies. The [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50556081441/job/155995677141) builds with proofs enabled and checks the executable without running it. The [consumer source](../tests/consumer/src/main.rt) binds an IPv4 loopback listener on an ephemeral port and calls `fang::serve_one`, which waits for a connection. This check covers dependency resolution and building, not HTTP runtime behavior, installation, or API stability.
+The override supplies Rattle to both the consumer and Fang; neither Fang nor Rattle needs a registry entry. Bazel may still fetch upstream build dependencies. The [original consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50556081441/job/155995677141) built with proofs enabled and checked the executable without running it. The [consumer source](../tests/consumer/src/main.rt) binds an IPv4 loopback listener on an ephemeral port and calls `fang::serve_one`, which waits for a connection. This check covers dependency resolution and building, not HTTP runtime behavior, installation, or API stability.
 
 ### Consumer routing verification
 
 FANG-007 is complete. A separate [consumer loopback test](../tests/consumer/routing.rt) registers ordered method-and-path routes, sends requests to `serve_one_with_routes`, and checks the response bytes. It covers handler data and responses, first-match precedence, unmatched routes, HEAD response framing, CONNECT rejection, invalid framing, and constructor limits. The proof-enabled [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359664/job/156006136016) and [exchange job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359664/job/156006136243) passed; PR #8 merged as `aa62d5f20c7dc431edde0892a99bc438736e107e`.
 
 ```sh
-bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:routing_loopback_test
+bazel test --sandbox_default_allow_network=false --test_output=errors //:routing_loopback_test
 ```
 
 Run this target from `tests/consumer` on the approved hosted runner. See [routing and handlers](DESIGN.md#routing-and-handlers-implemented-api-not-stable) for the verified, non-stable contract. The blocking FANG-006 binary remains a build-only check.
@@ -70,6 +70,12 @@ The publisher reports that the last two bootstrap stages match byte for byte, an
 On pull requests, the workflow classifies changed paths and runs these expensive checks when the Rattle baseline workflow itself changes; if classification is unavailable or invalid, it runs them as a fail-safe. It then runs `echo hello | bazel run //tests/programs/cat` and `bazel test //tests/library/net:sockets_test` in the matching upstream source workspace, which [pins Bazel to `9.3.1`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/.bazelversion). The first compiles and runs the upstream program and requires an exact `hello` line on standard output; the second compiles and runs the upstream TCP loopback test with proofs enabled. The target is declared as a loopback `program_test` in the [network test BUILD file](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/tests/library/net/BUILD.bazel); `program_test` uses `rattle_binary` without disabling proofs, and the [`proved` attribute defaults to `true`](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bazel/proofs.bzl). The workflow pins 16 GiB of swap because proving the standard library can exceed 16 GiB of RAM. It does not bootstrap the compiler or cache Bazel proofs across runs.
 
 The [baseline run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50547399952) passed on `ubuntu-24.04`: the installer verified both pinned hashes, and the upstream `cat` target compiled and ran with the expected output. The [documentation run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50547400055) also passed. PR #3 merged as `3e06a2fa9f3831c3aac6e3187c929fa2a93a7b66`. Future Rattle checks use the same pinned installer; CI does not bootstrap the compiler. This baseline does not build Fang.
+
+### Fang Rattle source dependency
+
+Fang temporarily pins Rattle source at [`hvckfy/rattle@262290d69281dec880152565dd36344197a6bf46`](https://github.com/hvckfy/rattle/commit/262290d69281dec880152565dd36344197a6bf46) for `TcpListener::bind_with_backlog` ([upstream PR #1439](https://github.com/anthropics/rattle/pull/1439)). Its two commits change the TCP library and its loopback test, not the compiler. The baseline and checksum-verified compiler remain at `3237c1496bb7566637d2bacf51c67d8c984d4e56`. Fang CI configures that prebuilt compiler using [Rattle's Bazel compiler flag](https://github.com/hvckfy/rattle/blob/262290d69281dec880152565dd36344197a6bf46/rattle/bazel/BUILD.bazel) and the [compiler setup script](../scripts/configure-rattle-compiler.sh); it neither replaces the Rattle source pin nor builds the compiler.
+
+The [Fang root](../MODULE.bazel), [consumer fixture](../tests/consumer/MODULE.bazel), and [benchmark fixture](../benchmarks/MODULE.bazel) each declare the same `git_override`. Bzlmod applies overrides only in the root module, so external consumers must put the same Rattle pin in their own `MODULE.bazel`. A verified prebuilt compiler must be supplied separately; the fork checkout does not contain one.
 
 ## HTTP runtime prerequisites
 

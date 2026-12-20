@@ -1,3 +1,11 @@
 module(name = "fang")
 
 bazel_dep(name = "rattle")
+
+# Temporary TCP backlog API from anthropics/rattle#1439; not the compiler pin.
+git_override(
+    module_name = "rattle",
+    remote = "https://github.com/hvckfy/rattle.git",
+    commit = "262290d69281dec880152565dd36344197a6bf46",
+    strip_prefix = "rattle",
+)
