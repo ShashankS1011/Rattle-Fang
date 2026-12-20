@@ -14,3 +14,12 @@ program_test(
     interpret = False,
     loopback = True,
 )
+
+program_test(
+    name = "health_example",
+    root = "health_example.rt",
+    srcs = ["health_example.rt"],
+    deps = ["@fang//:fang", "@rattle//library/std"],
+    interpret = False,
+    loopback = True,
+)

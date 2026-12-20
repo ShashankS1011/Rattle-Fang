@@ -98,7 +98,7 @@ Documentation checks do not verify the Rattle toolchain. Pass and merge the pinn
 
 ### Phase 5: Examples, guides, and release
 
-- [ ] **FANG-009: Verify the example and getting-started guide** — Planned
+- [ ] **FANG-009: Verify the example and getting-started guide** — In progress
   - **Objective:** Demonstrate the smallest usable Fang application workflow.
   - **Scope:** A realistic application and a short guide to verified behavior and its limitations.
   - **Dependencies:** FANG-008.

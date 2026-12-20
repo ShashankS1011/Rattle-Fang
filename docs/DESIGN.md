@@ -53,9 +53,9 @@ The handler borrows a read-only request. `method()` and `target()` expose the or
 
 Planned: help applications exercise handlers and routes in remote Linux CI. Determine what support is needed from implemented behavior before considering a public testing API.
 
-### Examples and guides (Planned)
+### Examples and guides (In progress)
 
-Planned: add at least one realistic example application and a getting-started guide when there is behavior to demonstrate. Exercise executable examples in CI.
+The [getting-started guide](GETTING_STARTED.md) uses a one-shot loopback example from a separate consumer module. Hosted verification is pending.
 
 ## Constraints
 

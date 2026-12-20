@@ -5,7 +5,7 @@
 Fang is under development. Its first [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), and [loopback checks](../tests/exchange.rt) passed the pinned Linux workflow. Routing, middleware, and recoverable handler errors are in progress and await remote verification.
 
 - The exchange is verified but is not a supported application API.
-- There are no examples or getting-started guide.
+- The [getting-started guide](GETTING_STARTED.md) covers a downstream health endpoint example. Its execution awaits hosted verification.
 - There is no installable Fang package.
 - There are no Fang releases.
 - Fang is not usable or deployable.
@@ -84,6 +84,7 @@ The [project plan](../PLAN.md) defines the sequence:
 - Complete: checkout-based consumer verification (FANG-006).
 - In progress: method-and-path routing and handler responses (FANG-007).
 - In progress: middleware and recoverable request errors (FANG-008).
-- Planned: examples, a getting-started guide, and a reproducible release.
+- In progress: verification of the example and getting-started guide (FANG-009).
+- Planned: a reproducible release.
 
 No framework item is available until it is implemented, documented, and verified by remote Linux CI.

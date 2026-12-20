@@ -1,6 +1,6 @@
 # Fang documentation
 
-The bounded HTTP exchange is in progress. These documents describe what the repository contains, how the project operates, and what work is Planned.
+The bounded HTTP exchange is implemented; routing, middleware, and the example await hosted verification. These documents describe what the repository contains, how the project operates, and what work is Planned.
 
 ## Index
 
@@ -9,6 +9,7 @@ The bounded HTTP exchange is in progress. These documents describe what the repo
 | [README](../README.md) | What Fang is and what this repository currently contains. |
 | [Project plan](../PLAN.md) | MVP definition, tasks, dependencies, and acceptance criteria. |
 | [Status](STATUS.md) | Factual current state of the repository and planned work. |
+| [Getting started](GETTING_STARTED.md) | Run the checkout-based health endpoint example in hosted CI. |
 | [Design direction](DESIGN.md) | Planned purpose, target qualities, feature areas, and non-goals. |
 | [Project standards](../AGENTS.md) | Engineering, review, and CI standards. |
 | [Contributor guide](../CONTRIBUTING.md) | Branch, commit, pull request, and merge workflow. |
