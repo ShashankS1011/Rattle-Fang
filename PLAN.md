@@ -118,9 +118,9 @@ Gin is the functional reference; Echo, Chi, and Axum provide alternative designs
 
 | Capability | Representative framework behavior | Fang state and roadmap |
 | --- | --- | --- |
-| Server and protocol | Gin `Engine.Run`/TLS; Echo `Start`/`Shutdown`; Chi implements `net/http.Handler`; Axum `serve` supports configured HTTP transports. | **Implemented:** bounded HTTP/1 subset, fixed-length request bodies, configurable serial and opt-in bounded concurrent servers with cooperative drain (FANG-016, FANG-019). **In progress:** opt-in persistence (FANG-020). **Planned:** chunked bodies (FANG-021). TLS/HTTP/2/3 are not implemented; evaluate supported integrations in FANG-026. |
+| Server and protocol | Gin `Engine.Run`/TLS; Echo `Start`/`Shutdown`; Chi implements `net/http.Handler`; Axum `serve` supports configured HTTP transports. | **Implemented:** bounded HTTP/1 subset, fixed-length request bodies, configurable serial and opt-in bounded concurrent servers with cooperative drain and opt-in persistence (FANG-016, FANG-019–020). **In progress:** bounded chunked bodies (FANG-021). TLS/HTTP/2/3 are not implemented; evaluate supported integrations in FANG-026. |
 | Routing | Gin and Echo groups and parameters; Chi `Group`, `Route`, `Mount`; Axum captures, nesting, merge, and fallbacks. | **Implemented:** legacy ordered exact routes and opt-in compiled patterns, captures, groups, precedence, conflicts, and 404/405/`Allow` behavior (FANG-014). |
-| Application composition | Gin's `Engine` combines method helpers, groups, middleware and startup; Echo's `Echo` offers a concise route-registration and server-start surface. | **In progress:** [App](docs/DESIGN.md#application-setup) composes Fang's compiled router and server with common method helpers, existing route groups, ordered middleware, bounded response conveniences, and loopback startup (FANG-028). |
+| Application composition | Gin's `Engine` combines method helpers, groups, middleware and startup; Echo's `Echo` offers a concise route-registration and server-start surface. | **Implemented:** [App](docs/DESIGN.md#application-setup) composes Fang's compiled router and server with common method helpers, existing route groups, ordered middleware, bounded response conveniences, and loopback startup (FANG-028). |
 | Request and response | Gin/Echo contexts expose request data and response helpers; Chi composes standard request/response types; Axum uses extractors and `IntoResponse`. | **Implemented:** read-only method, target, and path; bounded request/response bodies; request headers/query; validated response status and metadata helpers; owned handler captures and request-scoped typed state (FANG-017). **Planned:** text/HTML/binary and negotiation helpers. |
 | Binding and representation | Gin/Echo bind query, forms, and JSON with validation; Chi uses standard or separate codecs; Axum provides typed query/form/JSON extractors. | **Implemented:** fixed-length body framing, query decoding, and bounded JSON text/string helpers. **Not implemented:** form-body binding, object binding, or XML. |
 | Middleware and errors | Gin supports ordered middleware, abort, and recovery; Echo supports global/group/route middleware and central error handling; Chi composes `http.Handler`; Axum composes Tower layers and error mapping. | **Implemented:** matched-route pre-handler callbacks, short-circuiting, fallible handlers, and fixed redacted typed-error mappings (FANG-008, FANG-017); global/group/route contextual scopes and configurable error policies (FANG-018). Rattle panics abort and cannot provide unwind-based recovery. |
@@ -191,17 +191,18 @@ Every implementation task requires proof-enabled checks on GitHub-hosted `ubuntu
 
 ### Phase 8: HTTP/1.1 and response delivery
 
-- [ ] **FANG-020: Support persistent HTTP/1 connections** — In progress
+- [x] **FANG-020: Support persistent HTTP/1 connections** — Complete
   - **Objective:** Reuse connections safely after request framing is complete.
   - **Scope:** HTTP/1.0/1.1 keep-alive semantics, per-request deadlines, bounded requests per connection, idle timeout, and no ambiguous pipelining unless explicitly supported.
   - **Dependencies:** FANG-012, FANG-016, FANG-019.
   - **Acceptance:** Two-or-more sequential requests on one socket produce exact separate responses; client close, idle expiry, malformed second request, request cap, and handler errors close predictably. Prove no body or pipelined bytes are misframed.
+  - **Verification:** [PR #23 checks](https://github.com/hvckfy/Rattle-Fang/pull/23/checks) passed at `22d6e2d6477b5331168b92c9d0c5d6d117db5e31`; merged as `78786a87a20095ba1fb1859804b92f9be782e9c1`.
 
-- [ ] **FANG-021: Decode bounded chunked request bodies** — Planned
+- [ ] **FANG-021: Decode bounded chunked request bodies** — In progress
   - **Objective:** Support valid HTTP/1.1 chunked bodies without request-smuggling ambiguity.
-  - **Scope:** Incremental bounded chunk-size/data/CRLF parsing; reject overflow, invalid extensions/trailers unless separately supported, conflicting Content-Length, and malformed terminal chunks.
+  - **Scope:** All routed HTTP/1.1 exchanges accept only one exact chunked transfer coding. Validate and ignore extensions, reject trailers and declarations, preserve raw header metadata, and keep close-after-one and persistence policies separate from decoding.
   - **Dependencies:** FANG-012, FANG-020.
-  - **Acceptance:** Hosted conformance/regression tests cover chunk boundaries, extensions, trailers policy, total decoded limit, premature EOF, timeouts, CL/TE ambiguity, and exact next-message boundary.
+  - **Acceptance:** Enforce `request_body_limit` on decoded bytes (default and maximum 65,536); cap each chunk-size line at 1,024 bytes including CRLF and all non-payload chunk framing at 65,536 bytes including the final CRLF. Hosted root, consumer and archive checks must exercise exact/over limits, every input split, binary payloads, strict delimiters and extensions, premature EOF, absolute/idle budgets, cancellation, terminal 400/413/501 errors, CL/TE ambiguity, and exact in-order next-message boundaries. Hosted verification is pending.
 
 - [ ] **FANG-022: Add security and operations middleware** — Planned
   - **Objective:** Provide composable opt-in controls for common deployments.
@@ -243,10 +244,11 @@ Every implementation task requires proof-enabled checks on GitHub-hosted `ubuntu
 
 ### Phase 10: Developer experience
 
-- [ ] **FANG-028: Add a high-level App API** — In progress
+- [x] **FANG-028: Add a high-level App API** — Complete
   - **Objective:** Make a minimal Fang application straightforward to register and start without hiding the verified low-level APIs.
   - **Scope:** Add an owning `App` setup facade with common HTTP method registration, custom-method registration, existing `RouteGroup` composition, ordered router middleware, bounded text/no-content response helpers, a safe loopback startup default and explicit-address startup. Delegate dispatch, framing, middleware/error policy, connection reuse and limits to the existing compiled router and server; expose `into_router` for advanced server configuration. Preserve existing `serve_one*`, `RouterBuilder`, and `Server` APIs. Keep a realistic minimal example within 10–15 lines of idiomatic Rattle; no parallel context, router, server, or response-framing implementation.
   - **Dependencies:** FANG-014, FANG-016, FANG-017, FANG-018, FANG-020.
+  - **Verification:** [PR #26 checks](https://github.com/hvckfy/Rattle-Fang/pull/26/checks) passed at `7aa41718b8cbe25b0242e67def2ac926b392ea5a`; merged as `3f5f7bc6ca688bf469625efa4cb894660a368fc9`.
   - **Acceptance:** A proof-enabled downstream target compiles and runs the exact documented minimal example; a separate loopback consumer test covers method helpers/custom methods, nested groups, middleware order and early/error behavior, state isolation, misses/parser bypass, response helpers/limits, HEAD and 204 framing, and normal startup failures. Preserve close-after-one low-level APIs. Run named root, consumer, docs, package, and extracted-archive checks on the pinned hosted Linux toolchain. Update README and getting-started/design/status documentation only with behavior verified by those checks.
 
 ## MVP non-goals

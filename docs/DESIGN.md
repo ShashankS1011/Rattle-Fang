@@ -26,7 +26,7 @@ The exchange uses blocking `std::net` TCP sockets and accepts one connection per
 
 Field names are HTTP token bytes with no whitespace before the colon and are compared case-insensitively. Field values allow SP, HTAB, and visible ASCII; other controls, DEL, non-ASCII bytes, and obsolete folding are rejected. HTTP/1.1 requires exactly one non-empty `Host`; HTTP/1.0 permits zero or one, but any present Host must be non-empty after trimming surrounding spaces and tabs. Host values must use an ASCII DNS-style name up to 253 bytes with labels of 1–63 letters, digits, or interior hyphens, optionally followed by a decimal port from 0 through 65535. Bracketed IP literals are unsupported. Host values are not resolved or canonicalized.
 
-An absent `Content-Length` means an empty body. Otherwise Fang accepts one length of 0 through 65,536 bytes inclusive. After trimming surrounding spaces and tabs, the value must contain one or more decimal digits; leading zeros are allowed. Duplicate or comma-list lengths, signs, every `Transfer-Encoding`, and every `Expect` or `Upgrade` field are rejected.
+Without `Content-Length` or `Transfer-Encoding`, the body is empty. Fang accepts one decimal length of 0 through the configured body limit inclusive. Leading zeros and surrounding spaces or tabs are allowed; duplicates, lists, signs, `Expect`, and `Upgrade` are rejected. Only routed HTTP/1.1 exchanges support [chunked request bodies](#chunked-request-bodies).
 
 - The request line is at most 2 KiB including CRLF. The entire head is at most 8 KiB, counted from the first request-line byte through the final CRLF of the terminating empty line. The limit includes delimiters and permits at most 32 fields, excluding the terminating empty line.
 - `serve_one` success uses the fixed body `OK\n`; response bodies are limited to 64 KiB.
@@ -36,11 +36,21 @@ An absent `Content-Length` means an empty body. Otherwise Fang accepts one lengt
 
 The APIs are not stable. Upstream Rattle does not guarantee that programs terminate or stay within resource bounds.
 
+### Chunked request bodies
+
+All routed entry points, including one-shot, serial, concurrent and persistent serving, accept one HTTP/1.1 `Transfer-Encoding` field containing only `chunked` (case-insensitive, with optional surrounding whitespace). This does not enable reuse. The unrouted `serve_one` rejects transfer coding. Duplicate transfer fields, a transfer field with `Content-Length` in either order, coding parameters on `chunked`, and non-final `chunked` are malformed. A valid coding list without final `chunked` receives a fixed `400 Bad Request`. An unsupported coding preceding final `chunked` receives a fixed `501 Not Implemented`; Fang does not attempt to decode it.
+
+Chunk sizes are hexadecimal. Each size line, including extensions and CRLF, costs at most 1,024 wire bytes. Fang validates and ignores token or quoted-string extensions. Total framing overhead (all size lines, data delimiters, and the final CRLF, excluding payload) is limited to 65,536 bytes per request. `ServerConfig.request_body_limit` separately bounds the sum of decoded chunk sizes (default and maximum 65,536 bytes). A zero-size chunk must be followed by an empty line. Any `Trailer` declaration or nonempty trailer section is rejected, not merged into headers.
+
+Malformed framing receives 400; exceeding a size-line, framing-overhead or decoded-body limit receives 413. These errors and 501 use HTTP/1.0, fixed redacted bodies, and `Connection: close`; recognized `HEAD` errors omit both body and length. Incomplete EOF, idle timeout, read failure or exhaustion of the absolute request read budget closes without dispatch or a response. Chunk progress does not restart this budget; writes retain their separate budget. A valid chunked body ends at the final LF: only on successful reuse can later bytes start another request.
+
+`Request::body()` contains the decoded bytes. `header_values(b"Transfer-Encoding")` still exposes the trimmed original value; no `Content-Length` is synthesized. The headers and decoded body are not a normalized message for forwarding.
+
 ### Routing and handlers (Implemented; API not stable)
 
 `Route::new(method, path, handler)` copies the registration bytes and stores a function pointer of type `fn(&Request) -> Result<Response, RequestError>`. It returns `None` unless the method is a nonempty HTTP token, the path is valid under the target grammar with no literal `?`, and both fit in one request line.
 
-`serve_one_with_routes(listener, routes)` borrows an ordered slice of routes for one exchange. It accepts any valid method token except `CONNECT`, subject to the same size limits, deadlines, and framing checks as `serve_one`. Only after the head passes validation and the declared body is complete does routing begin. An empty table or no match yields `404 Not Found` in the request version with body `Not Found\n`; for `HEAD`, both the response body and `Content-Length` are omitted.
+`serve_one_with_routes(listener, routes)` borrows an ordered slice of routes for one exchange. It accepts any valid method token except `CONNECT` and supports [chunked request bodies](#chunked-request-bodies). Only after the head passes validation and the body is complete does routing begin. An empty table or no match yields `404 Not Found` in the request version with body `Not Found\n`; for `HEAD`, both the response body and `Content-Length` are omitted.
 
 The handler borrows a read-only request. `method()` and `target()` expose the original bytes; `path()` stops before the first literal `?`. `body()` borrows the exact request-owned payload as bytes, without text decoding. Matching compares both method and path byte for byte: case, trailing slashes, dot segments, and percent escapes are significant. The query never participates. Fang does not dispatch by prefix or decode the path.
 
@@ -92,7 +102,7 @@ The cutoff is **not** a deadline for returning from `run_concurrent`. An exchang
 
 HTTP/1.1 permits reuse by default. HTTP/1.0 requires an explicit `keep-alive` token in `Connection`. All field lines contribute comma-separated, case-insensitive tokens; `close` wins. Malformed tokens disable reuse. `Proxy-Connection` does not participate. For a reusable response Fang omits `Connection` in HTTP/1.1 and sends `Connection: keep-alive` in HTTP/1.0. The final permitted response sends `Connection: close`.
 
-The connection retains at most 1,024 bytes of read-ahead. Once a valid head specifies a body, Fang consumes exactly its declared length. It finishes writing that response before parsing or dispatching buffered bytes as a new request. Each message has fresh request, routing, and callback state. HEAD and 204 never contribute payload bytes. Parse and body errors, callback errors (even with a customized error response), invalid drafts, and I/O failures end reuse. Already-written bytes cannot be retracted.
+The connection retains at most 1,024 bytes of read-ahead. Fang consumes exactly the declared length or the complete bounded chunk framing. It finishes writing that response before parsing or dispatching buffered bytes as a new request. Each message has fresh request, routing, and callback state. HEAD and 204 never contribute payload bytes. Parse and body errors, callback errors (even with a customized error response), invalid drafts, and I/O failures end reuse. Already-written bytes cannot be retracted.
 
 Request one spends its read budget from accept, including queue time. After a response, the idle timeout bounds waiting for the first bytes of the next message. Its read budget starts when bytes are available to process; each subsequent read also has an inactivity bound. Read and write progress do not reset total budgets. Each response starts a new write budget after preparation. A stop or fatal admission transition prevents new follow-up admissions but does not interrupt an admitted callback or blocking read.
 
@@ -133,7 +143,7 @@ Existing middleware runs first, including inherited group callbacks. Only if it 
 
 `insert<T>` owns a value, replacing any previous value of exactly that type. `get<T>` and `get_mut<T>` borrow it only from this store and return `None` for an absent type. Up to 32 distinct types fit; replacing a value at capacity succeeds, while adding a different type returns `RequestValuesError::Full` without changing the slots. This bounds entries, not the memory owned by a value. `T` must satisfy `Any + Drop + 'static`. The [pinned Any implementation](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/core/src/any.rt) has narrower proof support than arbitrary owned types: use a non-generic struct to hold application data such as a `Vec<u8>`.
 
-`ApplicationError::{BadRequest, NotFound, Internal}` map to fixed 400, 404 and 500 responses in the parsed request version. They carry no label, request data, headers or diagnostic. A `HEAD` response omits both body and `Content-Length`. The configured response cap applies to ordinary and early responses; fixed error templates are exempt. Parser rejections retain their separate 400/413 framing. Legacy `RequestError` still maps only to 500. A panic aborts the process without unwinding; it is not an application error.
+`ApplicationError::{BadRequest, NotFound, Internal}` map to fixed 400, 404 and 500 responses in the parsed request version. They carry no label, request data, headers or diagnostic. A `HEAD` response omits both body and `Content-Length`. The configured response cap applies to ordinary and early responses; fixed error templates are exempt. Parser rejections retain their separate 400/413/501 framing. Legacy `RequestError` still maps only to 500. A panic aborts the process without unwinding; it is not an application error.
 
 ### Scoped middleware and configurable errors (Implemented; hosted verification passed)
 

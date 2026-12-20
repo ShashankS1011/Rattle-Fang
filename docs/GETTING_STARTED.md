@@ -25,7 +25,7 @@ bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_
 
 The test queues `GET /healthz?format=plain` as a bodyless HTTP/1.1 request on an ephemeral IPv4 loopback port and closes the client's write half. It calls `serve_one_with_routes` once, reads to EOF, and compares every response byte, including the content type, `Connection: close`, `Content-Length: 6`, and the body's final newline. Success means the program exits zero; it does not print the response.
 
-The health request needs no `Content-Length`; its handler receives an empty `Request::body()` slice. A client sending a body must declare its byte length (at most 65,536) in a single `Content-Length` field. The handler runs only after all declared bytes arrive.
+The health request needs no framing fields; its handler receives an empty `Request::body()` slice. A routed client can send one decimal `Content-Length` or, in HTTP/1.1, one `Transfer-Encoding: chunked`, never both. The handler receives only complete payload bytes (default and maximum 65,536), not chunk sizes or delimiters. End chunked input with `0\r\n\r\n`; do not declare or send trailers. See [chunked request bodies](DESIGN.md#chunked-request-bodies) for framing limits, failure responses, and the distinction between decoded bytes and raw header metadata.
 
 The listener blocks in `accept` if no client connects. Each call handles one connection, not a stream of requests. The example has no concurrency or graceful shutdown and is not a production server. See the [design](DESIGN.md) for request limits, middleware ordering, and error responses.
 
