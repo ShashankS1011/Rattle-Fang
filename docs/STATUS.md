@@ -7,7 +7,7 @@ Fang is an experimental framework under development. Its [HTTP exchange](../src/
 - The exchange, routing, and middleware are verified but are not supported or stable application APIs.
 - The [getting-started guide](GETTING_STARTED.md) covers the verified downstream health endpoint example. The example and API do not imply production suitability or API stability.
 - There is no installable Fang package.
-- FANG-028 is in progress. The [App facade](../src/app.rt), [consumer regressions](../tests/consumer/app_loopback.rt), and [README example](../tests/consumer/app_example.rt) target the compiled router and FANG-020 server path. Candidate verification requires both the hosted consumer job and the same checks from the extracted source archive.
+- FANG-028 is complete. The [App facade](../src/app.rt), [consumer regressions](../tests/consumer/app_loopback.rt), and [README example](../tests/consumer/app_example.rt) passed the hosted and extracted-archive checks in [PR #26](https://github.com/hvckfy/Rattle-Fang/pull/26/checks).
 - FANG-010 implementation is in progress; publication is blocked because effective tag protection is not verified. The [source release workflow](../.github/workflows/release.yml) targets `v0.1.0`; its [hosted reproduction procedure](../CONTRIBUTING.md#reproduce-the-source-release) distinguishes PR checks from verification of the published assets. No release tag has been pushed.
 - Fang has a verified serial standalone server with cooperative stop, configured body limits, and I/O timeouts. It is not production-ready or recommended for deployment.
 - FANG-017 is complete. The [context probe](../tests/consumer/context_probe.rt), borrowed-capture rejection, [context exchanges](../tests/consumer/context_loopback.rt), and [abort test](../tests/consumer/context_panic.rt) passed the hosted consumer checks. Existing route and server APIs remain available; adopting contextual routes is opt-in.
@@ -107,9 +107,9 @@ The [project plan](../PLAN.md) defines the sequence:
 - Complete: request-scoped values and typed application errors (FANG-017); exact-head hosted checks and archive reproduction passed.
 - Complete: scoped middleware and configurable error policies (FANG-018); exact-head hosted checks and archive reproduction passed. Planned: explicit security policies (FANG-022).
 - Complete: opt-in [persistent HTTP/1 connections](DESIGN.md#persistent-connections) with a per-connection cap and in-order pipelining (FANG-020); exact-head hosted checks passed.
-- In progress: bounded chunked request bodies (FANG-021); hosted verification is pending.
+- Complete: [bounded HTTP/1.1 chunked decoding](DESIGN.md#chunked-request-bodies) for routed requests (FANG-021); hosted root, consumer, and archive checks passed. This change does not add streaming, trailers, or additional transfer codings.
 - Planned: streaming/SSE, files/uploads, and transport evaluation (FANG-023–026).
-- In progress: a reproducible Fang-versus-Gin benchmark suite (FANG-027); no hosted benchmark result is verified yet. Extended reporting and profiling/network investigations remain tracked in FANG-029–031.
+- In progress: a reproducible Fang-versus-Gin benchmark suite (FANG-027); one hosted routine run passed, but its results are from the pre-poll revision and are not yet published as a current-master baseline. Extended reporting and profiling/network investigations remain tracked in FANG-029–031.
 - Complete: the [high-level App API](GETTING_STARTED.md) (FANG-028); exact-head hosted checks passed.
 
 See the [Gin-referenced feature-parity matrix and acceptance criteria](../PLAN.md#framework-feature-parity-matrix). Planned items are not current capabilities; they become implemented only after the required hosted checks pass.
