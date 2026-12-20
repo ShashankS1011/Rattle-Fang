@@ -2,7 +2,7 @@
 
 ## Current state
 
-Fang is under development. Its first [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), and [loopback checks](../tests/exchange.rt) passed the pinned Linux workflow. Routing and handler support are in progress and await remote verification.
+Fang is under development. Its first [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), and [loopback checks](../tests/exchange.rt) passed the pinned Linux workflow. Routing, middleware, and recoverable handler errors are in progress and await remote verification.
 
 - The exchange is verified but is not a supported application API.
 - There are no examples or getting-started guide.
@@ -46,6 +46,8 @@ bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_
 
 Run this target from `tests/consumer` on the approved hosted runner. See [routing and handlers](DESIGN.md#routing-and-handlers-in-progress) for the in-progress contract. The blocking FANG-006 binary remains a build-only check.
 
+The same consumer target exercises the [middleware and error contract](DESIGN.md#middleware-and-error-handling-in-progress). It checks ordered short-circuiting, dispatch after all callbacks continue, and exact 500 response bytes for middleware and handler failures, including HEAD framing and omission of application labels and query data.
+
 ## Rattle baseline
 
 The [pinned upstream README](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md) lists x86-64 Linux, AVX2, 16 GiB of RAM, about 10 GB of disk, network access, GCC, and Bazelisk as prerequisites for getting started. The 32 GiB requirement and the four-to-six-hour estimate on 12 cores describe building the compiler from source, not running the prebuilt compiler. The baseline compile and run have passed on standard GitHub-hosted `ubuntu-24.04`.
@@ -81,7 +83,7 @@ The [project plan](../PLAN.md) defines the sequence:
 - Complete: bounded HTTP exchange in Rattle (FANG-005).
 - Complete: checkout-based consumer verification (FANG-006).
 - In progress: method-and-path routing and handler responses (FANG-007).
-- Planned: middleware and error handling.
+- In progress: middleware and recoverable request errors (FANG-008).
 - Planned: examples, a getting-started guide, and a reproducible release.
 
 No framework item is available until it is implemented, documented, and verified by remote Linux CI.

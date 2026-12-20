@@ -3,7 +3,7 @@ const HEAD_LIMIT: usize = 8192;
 const HEADER_LIMIT: usize = 32;
 const BODY_LIMIT: usize = 65536;
 
-/// Read-only request data borrowed for the duration of a route handler.
+/// Read-only request data borrowed by middleware and route handlers.
 pub struct Request {
     method: Vec<u8>,
     target: Vec<u8>,
@@ -298,6 +298,14 @@ pub(super) fn response(version: Option<Version>) -> Option<Vec<u8>> {
 
 pub(super) fn bad_request(is_head: bool) -> Option<Vec<u8>> {
     serialize(b"HTTP/1.0 400 Bad Request", b"Bad Request\n", is_head)
+}
+
+pub(super) fn internal_error(version: Version, is_head: bool) -> Option<Vec<u8>> {
+    let line: &[u8] = match version {
+        Version::V10 => b"HTTP/1.0 500 Internal Server Error",
+        Version::V11 => b"HTTP/1.1 500 Internal Server Error",
+    };
+    serialize(line, b"Internal Server Error\n", is_head)
 }
 
 #[cfg(test)]

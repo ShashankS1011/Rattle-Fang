@@ -1,6 +1,6 @@
 #![dialect(Rust)]
 
-use fang::{Request, Response, Route, Status};
+use fang::{Middleware, Request, RequestError, Response, Route, Status};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::time::Duration;
@@ -8,41 +8,99 @@ use std::time::Duration;
 const MISS: &[u8] = b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 10\r\n\r\nNot Found\n";
 const BAD: &[u8] = b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n";
 
-fn matched(request: &Request) -> Response {
+fn matched(request: &Request) -> Result<Response, RequestError> {
     assert_eq!(request.method(), b"X-Read!");
     assert_eq!(request.path(), b"/%61");
     assert_eq!(request.target(), b"/%61?x=/??");
-    Response::new(Status::Ok, b"found\x00\xff".to_vec()).unwrap()
+    Ok(Response::new(Status::Ok, b"found\x00\xff".to_vec()).unwrap())
 }
 
-fn head(request: &Request) -> Response {
+fn head(request: &Request) -> Result<Response, RequestError> {
     assert_eq!(request.method(), b"HEAD");
-    Response::new(Status::Ok, b"body".to_vec()).unwrap()
+    Ok(Response::new(Status::Ok, b"body".to_vec()).unwrap())
 }
 
-fn unexpected(_: &Request) -> Response {
+fn unexpected(_: &Request) -> Result<Response, RequestError> {
     panic!("handler must not be called")
 }
 
-fn gone(_: &Request) -> Response {
-    Response::new(Status::NotFound, b"gone".to_vec()).unwrap()
+fn gone(_: &Request) -> Result<Response, RequestError> {
+    Ok(Response::new(Status::NotFound, b"gone".to_vec()).unwrap())
+}
+
+fn fail_handler(_: &Request) -> Result<Response, RequestError> {
+    Err("private-handler-label")
+}
+
+fn pass(_: &Request) -> Result<Option<Response>, RequestError> {
+    Ok(None)
+}
+
+fn stop(_: &Request) -> Result<Option<Response>, RequestError> {
+    Ok(Some(Response::new(Status::Ok, b"stop".to_vec()).unwrap()))
+}
+
+fn fail_middleware(_: &Request) -> Result<Option<Response>, RequestError> {
+    Err("private-middleware-label")
+}
+
+fn unreachable_middleware(_: &Request) -> Result<Option<Response>, RequestError> {
+    panic!("middleware must not be called")
 }
 
 fn check(routes: &[Route], request: &[u8], expected: &[u8]) -> io::Result<()> {
+    exchange(routes, None, request, expected)
+}
+
+fn exchange(routes: &[Route], chain: Option<&[Middleware]>, request: &[u8], expected: &[u8]) -> io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let mut client = TcpStream::connect(listener.local_addr()?)?;
     client.set_write_timeout(Some(Duration::from_secs(5)))?;
     client.set_read_timeout(Some(Duration::from_secs(5)))?;
     client.write_all(request)?;
     client.shutdown(Shutdown::Write)?;
-    fang::serve_one_with_routes(&listener, routes)?;
+    match chain {
+        Some(chain) => fang::serve_one_with_middleware(&listener, routes, chain)?,
+        None => fang::serve_one_with_routes(&listener, routes)?,
+    }
     let mut received = Vec::new();
     client.read_to_end(&mut received)?;
     assert_eq!(received.as_slice(), expected);
     Ok(())
 }
 
+fn check_middleware() -> io::Result<()> {
+    let routes = [
+        Route::new(b"GET", b"/Info", unexpected).unwrap(),
+        Route::new(b"GET", b"/old", gone).unwrap(),
+        Route::new(b"GET", b"/fail", fail_handler).unwrap(),
+        Route::new(b"HEAD", b"/fail", fail_handler).unwrap(),
+    ];
+    let continues: &[Middleware] = &[pass, pass];
+    let stops: &[Middleware] = &[pass, stop, fail_middleware, unreachable_middleware];
+    let fails: &[Middleware] = &[pass, fail_middleware, stop, unreachable_middleware];
+    let never: &[Middleware] = &[unreachable_middleware];
+    let get = b"GET /Info?private-query HTTP/1.1\r\nHost:test\r\n\r\n";
+    let err10 = b"HTTP/1.0 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 22\r\n\r\nInternal Server Error\n";
+    let err11 = b"HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 22\r\n\r\nInternal Server Error\n";
+    exchange(&routes, Some(continues), b"GET /old HTTP/1.0\r\n\r\n",
+        b"HTTP/1.0 404 Not Found\r\nConnection: close\r\nContent-Length: 4\r\n\r\ngone")?;
+    exchange(&routes, Some(stops), get,
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\nstop")?;
+    exchange(&routes, Some(fails), get, err11)?;
+    exchange(&routes, Some(fails), b"GET /Info?private-query HTTP/1.0\r\n\r\n", err10)?;
+    exchange(&routes, Some(continues), b"GET /fail?private-query HTTP/1.1\r\nHost:test\r\n\r\n", err11)?;
+    check(&routes, b"GET /fail?private-query HTTP/1.0\r\n\r\n", err10)?;
+    exchange(&routes, Some(fails), b"HEAD /fail?private-query HTTP/1.1\r\nHost:test\r\n\r\n",
+        b"HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n")?;
+    check(&routes, b"HEAD /fail?private-query HTTP/1.0\r\n\r\n",
+        b"HTTP/1.0 500 Internal Server Error\r\nConnection: close\r\n\r\n")?;
+    exchange(&routes, Some(never), b"GET /miss HTTP/1.1\r\nHost:test\r\n\r\n", MISS)?;
+    exchange(&routes, Some(never), b"GET /Info HTTP/1.1\r\n\r\n", BAD)
+}
+
 fn main() -> io::Result<()> {
+    check_middleware()?;
     let routes = [
         Route::new(b"GET", b"/Info", unexpected).unwrap(),
         Route::new(b"HEAD", b"/Info", head).unwrap(),

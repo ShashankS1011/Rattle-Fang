@@ -4,7 +4,7 @@ mod protocol;
 mod routing;
 
 pub use crate::protocol::{Request, Response, Status};
-pub use crate::routing::Route;
+pub use crate::routing::{Middleware, RequestError, Route};
 
 use crate::protocol::{Head, Progress};
 use std::io::{self, Read, Write};
@@ -40,15 +40,15 @@ fn read_head(stream: &mut TcpStream, start: Instant, routed: bool) -> Option<Pro
     }
 }
 
-fn exchange(mut stream: TcpStream, start: Instant, routes: Option<&[Route]>) -> Option<()> {
+fn exchange(mut stream: TcpStream, start: Instant, routes: Option<&[Route]>, middleware: &[Middleware]) -> Option<()> {
     let decision = read_head(&mut stream, start, routes.is_some())?;
     remaining(start)?;
     let wire = match decision {
         Progress::Complete(version, request) => match routes {
-            Some(routes) => {
-                let response = routing::dispatch(routes, &request);
-                protocol::handler_response(version, response.status, &response.body, request.method())
-            }
+            Some(routes) => match routing::dispatch(routes, middleware, &request) {
+                Ok(response) => protocol::handler_response(version, response.status, &response.body, request.method()),
+                Err(_) => protocol::internal_error(version, request.method() == b"HEAD"),
+            },
             None => protocol::response(Some(version)),
         },
         Progress::Reject(is_head) => protocol::bad_request(is_head),
@@ -82,7 +82,7 @@ fn deadline_includes_elapsed_time() {
 ///
 /// Returns an error when accepting a connection fails.
 pub fn serve_one(listener: &TcpListener) -> io::Result<()> {
-    accept_one(listener, None)
+    accept_one(listener, None, &[])
 }
 
 /// Accept one connection and dispatch its validated head to the first matching route.
@@ -102,13 +102,32 @@ pub fn serve_one(listener: &TcpListener) -> io::Result<()> {
 ///
 /// A panic in a handler terminates the process; Rattle does not unwind.
 pub fn serve_one_with_routes(listener: &TcpListener, routes: &[Route]) -> io::Result<()> {
-    accept_one(listener, Some(routes))
+    serve_one_with_middleware(listener, routes, &[])
 }
 
-fn accept_one(listener: &TcpListener, routes: Option<&[Route]>) -> io::Result<()> {
+/// Serve a routed exchange with borrowed pre-handler callbacks in slice order.
+///
+/// Only a validated, matched request enters the chain. `Ok(None)` continues;
+/// `Ok(Some(response))` skips the remaining callbacks and handler. An error from
+/// any callback or the handler sends a fixed 500 without the application label.
+/// Like all routed responses, a HEAD response omits body and Content-Length.
+/// I/O deadlines do not bound synchronous application code.
+///
+/// # Errors
+///
+/// Returns an error only if accepting the connection fails.
+///
+/// # Panics
+///
+/// A middleware or handler panic aborts the process.
+pub fn serve_one_with_middleware(listener: &TcpListener, routes: &[Route], middleware: &[Middleware]) -> io::Result<()> {
+    accept_one(listener, Some(routes), middleware)
+}
+
+fn accept_one(listener: &TcpListener, routes: Option<&[Route]>, middleware: &[Middleware]) -> io::Result<()> {
     let (stream, _) = listener.accept()?;
     if let Ok(start) = Instant::try_now() {
-        let _ = exchange(stream, start, routes);
+        let _ = exchange(stream, start, routes, middleware);
     }
     Ok(())
 }
