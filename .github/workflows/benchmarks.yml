@@ -99,6 +99,7 @@ jobs:
         env:
           BENCHMARK_MATRIX: ${{ inputs.matrix || 'routine' }}
         run: |
+          set -o pipefail
           python3 -I benchmarks/run.py --matrix "$BENCHMARK_MATRIX" \
             --bin-dir "$RUNNER_TEMP/benchmark-bin" --output "$RUNNER_TEMP/benchmark-output" \
             2>&1 | tee "$RUNNER_TEMP/benchmark-output/harness.log"

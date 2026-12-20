@@ -106,7 +106,10 @@ The [project plan](../PLAN.md) defines the sequence:
 - Complete: [bounded concurrent serving and shutdown](DESIGN.md#bounded-concurrent-server) (FANG-019); exact-head hosted checks and archive reproduction passed.
 - Complete: request-scoped values and typed application errors (FANG-017); exact-head hosted checks and archive reproduction passed.
 - Complete: scoped middleware and configurable error policies (FANG-018); exact-head hosted checks and archive reproduction passed. Planned: explicit security policies (FANG-022).
-- In progress: opt-in [persistent HTTP/1 connections](DESIGN.md#persistent-connections) with a per-connection cap and in-order pipelining (FANG-020).
-- Planned: chunked bodies, streaming/SSE, files/uploads, transport evaluation, and performance baselines (FANG-021–027).
+- Complete: opt-in [persistent HTTP/1 connections](DESIGN.md#persistent-connections) with a per-connection cap and in-order pipelining (FANG-020); exact-head hosted checks passed.
+- In progress: bounded chunked request bodies (FANG-021); hosted verification is pending.
+- Planned: streaming/SSE, files/uploads, and transport evaluation (FANG-023–026).
+- In progress: a reproducible Fang-versus-Gin benchmark suite (FANG-027); no hosted benchmark result is verified yet. Extended reporting and profiling/network investigations remain tracked in FANG-029–031.
+- Complete: the [high-level App API](GETTING_STARTED.md) (FANG-028); exact-head hosted checks passed.
 
 See the [Gin-referenced feature-parity matrix and acceptance criteria](../PLAN.md#framework-feature-parity-matrix). Planned items are not current capabilities; they become implemented only after the required hosted checks pass.
