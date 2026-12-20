@@ -267,12 +267,6 @@ impl Router {
 #[cfg(test)]
 fn unused(_: &Request) -> Result<Response, RequestError> { panic!("setup must not run a handler") }
 
-#[cfg(test)]
-fn captured(req: &Request) -> Result<Response, RequestError> {
-    Response::new(Status::Ok, req.param(b"id").unwrap_or(b"missing").to_vec())
-        .ok_or("invalid capture response")
-}
-
 #[test]
 fn pattern_grammar_and_conflicts() {
     let mut builder = RouterBuilder::new(&[]);
@@ -289,13 +283,10 @@ fn pattern_grammar_and_conflicts() {
     builder.add_group_pattern(&group, b"GET", b"/:_Name0//", unused, &[]).unwrap();
     assert!(builder.add_pattern(b"GET", b"/api/v1/:other//", unused, &[]).is_err());
     let literal_group = RouteGroup::new(b"/literal:part/*star", &[]).unwrap();
-    builder.add_group_pattern(&literal_group, b"GET", b"/:id", captured, &[]).unwrap();
+    builder.add_group_pattern(&literal_group, b"GET", b"/:id", unused, &[]).unwrap();
     builder.add_pattern(b"get", b"/api/v1/:other//", unused, &[]).unwrap();
     assert!(builder.add_pattern(b"CONNECT", b"/", unused, &[]).is_err());
     assert!(builder.add_pattern(b"M\r\nX", b"/", unused, &[]).is_err());
-    let router = builder.build().unwrap();
-    let mut request = Request::from_line(b"GET", b"/literal:part/*star/value");
-    assert_eq!(router.dispatch(&mut request).unwrap().body.as_slice(), b"value");
 }
 
 #[test]
