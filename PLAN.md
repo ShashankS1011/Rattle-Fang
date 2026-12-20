@@ -89,7 +89,7 @@ Documentation checks do not verify the Rattle toolchain. Pass and merge the pinn
 
 ### Phase 4: Middleware and error handling
 
-- [ ] **FANG-008: Compose middleware and handle failures** — Planned
+- [ ] **FANG-008: Compose middleware and handle failures** — In progress
   - **Objective:** Compose shared request processing and give failures consistent, safe defaults.
   - **Scope:** Middleware composition and ordering, explicit error handling, and safe default client-facing errors.
   - **Dependencies:** FANG-007.
