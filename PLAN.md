@@ -144,7 +144,7 @@ Every implementation task requires proof-enabled checks on GitHub-hosted `ubuntu
   - **Dependencies:** FANG-009.
   - **Acceptance:** Hosted protocol and consumer tests cover absent/zero length, exact limit, over-limit, duplicate and malformed lengths, fragmented reads, premature EOF, bytes after the declared body, and deadline behavior. Fixed errors never reflect input.
 
-- [ ] **FANG-013: Add request metadata and response helpers** — Planned
+- [ ] **FANG-013: Add request metadata and response helpers** — In progress
   - **Objective:** Provide safe access to common headers/query data and practical response metadata.
   - **Scope:** Case-insensitive request-header access, raw query and bounded query decoding, validated response headers/statuses, content type, redirect, and cookie helpers. Reject header injection and ambiguous values.
   - **Dependencies:** FANG-012.
