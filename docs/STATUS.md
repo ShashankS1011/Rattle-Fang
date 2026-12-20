@@ -13,6 +13,7 @@ Fang is an experimental framework under development. Its [HTTP exchange](../src/
 - FANG-017 is complete. The [context probe](../tests/consumer/context_probe.rt), borrowed-capture rejection, [context exchanges](../tests/consumer/context_loopback.rt), and [abort test](../tests/consumer/context_panic.rt) passed the hosted consumer checks. Existing route and server APIs remain available; adopting contextual routes is opt-in.
 - FANG-018 is complete. The [scoped middleware and policy tests](../tests/consumer/context_loopback.rt) passed the hosted consumer and exchange checks; extracted-archive reproduction passed as well. The additive layers and error policies apply to compiled routing; exact-route behavior remains unchanged and panics are not recovered.
 - FANG-019 is complete. The [concurrent lifecycle tests](../tests/consumer/standalone_server.rt) and injected fatal-accept test passed on hosted Linux, as did source-archive reproduction. Worker count and FIFO capacity are bounded; overload closes the accepted socket. The drain cutoff limits queued work starts, not completion of active exchanges or synchronous callbacks.
+- FANG-022 is in progress. `App::enable_nosniff()` opts into one fixed `X-Content-Type-Options: nosniff` field on normal and early matched-route responses. Its exact-wire consumer and archive checks are pending. Request IDs, logging, CORS, rate limiting, proxy trust, and other security policies are not implemented.
 
 Upstream [Rattle](https://github.com/anthropics/rattle) is a research preview and warns against using it for production use cases.
 
@@ -105,7 +106,7 @@ The [project plan](../PLAN.md) defines the sequence:
 - Complete: [serial standalone server](DESIGN.md#serial-standalone-server-implemented-hosted-verification-passed) with cooperative stop, configured limits, and timeouts (FANG-016); exact-head hosted checks passed, including downstream lifecycle and extracted-archive reproduction.
 - Complete: [bounded concurrent serving and shutdown](DESIGN.md#bounded-concurrent-server) (FANG-019); exact-head hosted checks and archive reproduction passed.
 - Complete: request-scoped values and typed application errors (FANG-017); exact-head hosted checks and archive reproduction passed.
-- Complete: scoped middleware and configurable error policies (FANG-018); exact-head hosted checks and archive reproduction passed. Planned: explicit security policies (FANG-022).
+- Complete: scoped middleware and configurable error policies (FANG-018); exact-head hosted checks and archive reproduction passed. In progress: opt-in matched-route `nosniff` response policy (FANG-022); exact-wire consumer and archive verification pending.
 - Complete: opt-in [persistent HTTP/1 connections](DESIGN.md#persistent-connections) with a per-connection cap and in-order pipelining (FANG-020); [PR #23 checks](https://github.com/hvckfy/Rattle-Fang/pull/23/checks) passed.
 - Complete: [bounded HTTP/1.1 chunked decoding](DESIGN.md#chunked-request-bodies) for routed requests (FANG-021); root, consumer, and extracted-archive checks passed on PR #29, merged as `6ab9f3c83c16c5710303172bb963fabdcf5ca9c2`. This change does not add streaming, trailers, or additional transfer codings.
 - Planned: streaming/SSE, files/uploads, and transport evaluation (FANG-023–026).
