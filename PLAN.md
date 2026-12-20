@@ -4,7 +4,7 @@ This is the canonical roadmap for Fang. See [Status](docs/STATUS.md) for what ex
 
 ## Task status
 
-Each task has a stable ID. Keep unfinished requirements in this plan and leave tasks unchecked until Done. Use Planned for work not started and In progress for work that has started but has not met its acceptance criteria. Mark a task Done only when its acceptance criteria, required implementation, tests, and documentation are complete, and any remote Linux CI checks required by that task have passed.
+Each task has a stable ID. Keep unfinished requirements in this plan and leave tasks unchecked until Done. Use Planned for work not started, In progress for active work, Blocked when a specific missing prerequisite prevents the next necessary action, and Unsupported only when pinned upstream evidence establishes a technical limitation. Record the evidence and exact blocker, and continue independent work. Mark a task Done only when its acceptance criteria, required implementation, tests, and documentation are complete, and any remote Linux CI checks required by that task have passed.
 
 ## MVP
 
@@ -105,7 +105,7 @@ Documentation checks do not verify the Rattle toolchain. Pass and merge the pinn
   - **Deliverables:** An executable example and an accurate getting-started guide.
   - **Acceptance:** On GitHub-hosted `ubuntu-24.04`, the proof-enabled consumer job executes `//:health_example_test`, which sends a loopback request through the checkout-based Fang module and asserts the exact response. The [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50560839371/job/156010804541), [exchange job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50560839371/job/156010804197), [pinned prerequisite job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50560839328/job/156010804047), and [documentation job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50560839352/job/156010804191) passed. PR #9 merged as `74ad31617bb0b3b3a7457cbf6b3067d1f316046a`.
 
-- [ ] **FANG-010: Produce a reproducible tagged release** — In progress
+- [ ] **FANG-010: Produce a reproducible tagged release** — In progress; publication blocked
   - **Objective:** Release the verified MVP through remote Linux CI alone.
   - **Scope:** Publish only the source archive and SHA-256 manifest for `v0.1.0`, without compiler binaries or a registry package.
   - **Dependencies:** FANG-009, the approved [Apache License 2.0](LICENSE), authorization for hosted publication of `v0.1.0`, and an active repository tag-protection rule that restricts creation to an authorized publisher and prevents the tag from being updated or deleted. Publication authorization and license approval are granted; the required protection is not verified.
