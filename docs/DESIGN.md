@@ -53,9 +53,9 @@ The handler borrows a read-only request. `method()` and `target()` expose the or
 
 Planned: help applications exercise handlers and routes in remote Linux CI. Determine what support is needed from implemented behavior before considering a public testing API.
 
-### Examples and guides (In progress)
+### Examples and guides (Verified)
 
-The [getting-started guide](GETTING_STARTED.md) uses a one-shot loopback example from a separate consumer module. Hosted verification is pending.
+The [getting-started guide](GETTING_STARTED.md) uses a one-shot loopback example from a separate consumer module. The proof-enabled [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50560839371/job/156010804541) executes the example and checks the exact response. The guide documents the verified setup and one-shot limitations; the API is not stable.
 
 ## Constraints
 
