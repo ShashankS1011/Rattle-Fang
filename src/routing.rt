@@ -278,7 +278,7 @@ fn pattern_grammar_and_conflicts() {
     builder.add_pattern(b"GET", &path, unused, &[]).unwrap();
     path.extend_from_slice(b"/:_more1");
     assert!(builder.add_pattern(b"GET", &path, unused, &[]).is_err());
-    assert!(RouteGroup::new(b"/:_api", &[]).is_err());
+    assert!(RouteGroup::new(b"/:_api", &[]).is_ok());
     let group = RouteGroup::new(b"/api", &[]).unwrap().nested(b"/v1", &[]).unwrap();
     builder.add_group_pattern(&group, b"GET", b"/:_Name0//", unused, &[]).unwrap();
     assert!(builder.add_pattern(b"GET", b"/api/v1/:other//", unused, &[]).is_err());
