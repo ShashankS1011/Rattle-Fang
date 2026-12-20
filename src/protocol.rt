@@ -62,6 +62,10 @@ pub(super) fn method_token(method: &[u8]) -> bool {
     !method.is_empty() && method.iter().all(|b| token(*b))
 }
 
+pub(super) fn routed_method(method: &[u8]) -> bool {
+    method_token(method) && method != b"CONNECT"
+}
+
 pub(super) fn target(raw: &[u8]) -> bool {
     if !raw.starts_with(b"/") {
         return false;
@@ -83,10 +87,10 @@ pub(super) fn target(raw: &[u8]) -> bool {
     true
 }
 
-fn request_line(line: &[u8], routed: bool) -> Option<(Version, Request)> {
+fn request_line(line: &[u8]) -> Option<(Version, Request)> {
     let mut words = line.split(|b| *b == b' ');
     let method = words.next()?;
-    if (!routed && method != b"GET") || !method_token(method) {
+    if !routed_method(method) {
         return None;
     }
     let raw = words.next()?;
@@ -203,7 +207,7 @@ impl Fields {
 pub(super) enum Progress {
     More,
     Complete(Version, Request),
-    Reject,
+    Reject(bool),
 }
 
 pub(super) struct Head {
@@ -220,60 +224,76 @@ impl Head {
         Self { line: Vec::new(), bytes: 0, count: 0, request: None, routed, fields: Fields::default() }
     }
 
+    fn reject(&self) -> Progress {
+        let is_head = self.request.as_ref()
+            .map(|(_, request)| request.method() == b"HEAD")
+            .unwrap_or(false);
+        Progress::Reject(is_head)
+    }
+
     pub(super) fn push(&mut self, b: u8) -> Progress {
         self.bytes += 1;
         if self.bytes > HEAD_LIMIT || (self.request.is_none() && self.line.len() >= LINE_LIMIT) {
-            return Progress::Reject;
+            return self.reject();
         }
         if b != b'\n' {
-            if self.line.ends_with(b"\r") { return Progress::Reject; }
+            if self.line.ends_with(b"\r") { return self.reject(); }
             self.line.push(b);
             return Progress::More;
         }
-        if self.line.pop() != Some(b'\r') { return Progress::Reject; }
+        if self.line.pop() != Some(b'\r') { return self.reject(); }
         if self.line.is_empty() {
-            let Some((version, request)) = self.request.take() else { return Progress::Reject };
-            if matches!(version, Version::V11) && !self.fields.host { return Progress::Reject; }
+            let Some((version, request)) = self.request.take() else { return self.reject() };
+            if matches!(version, Version::V11) && !self.fields.host {
+                return Progress::Reject(request.method() == b"HEAD");
+            }
             return Progress::Complete(version, request);
         }
         if self.request.is_some() {
             self.count += 1;
-            if self.count > HEADER_LIMIT || !self.fields.accept(&self.line) { return Progress::Reject; }
-        } else if let Some(request) = request_line(&self.line, self.routed) {
+            if self.count > HEADER_LIMIT || !self.fields.accept(&self.line) { return self.reject(); }
+        } else if let Some(request) = request_line(&self.line) {
+            if !self.routed && request.1.method() != b"GET" {
+                return Progress::Reject(request.1.method() == b"HEAD");
+            }
             self.request = Some(request);
         } else {
-            return Progress::Reject;
+            return self.reject();
         }
         self.line.clear();
         Progress::More
     }
 }
 
-fn serialize(status: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+fn serialize(status: &[u8], body: &[u8], include_body: bool) -> Option<Vec<u8>> {
     if body.len() > BODY_LIMIT { return None; }
     let mut wire = status.to_vec();
     wire.extend_from_slice(b"\r\nConnection: close\r\nContent-Length: ");
     wire.extend_from_slice(body.len().to_string().as_bytes());
     wire.extend_from_slice(b"\r\n\r\n");
-    wire.extend_from_slice(body);
+    if include_body { wire.extend_from_slice(body); }
     Some(wire)
 }
 
-pub(super) fn handler_response(version: Version, status: Status, body: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn handler_response(version: Version, status: Status, body: &[u8], method: &[u8]) -> Option<Vec<u8>> {
     let line: &[u8] = match (version, status) {
         (Version::V10, Status::Ok) => b"HTTP/1.0 200 OK",
         (Version::V11, Status::Ok) => b"HTTP/1.1 200 OK",
         (Version::V10, Status::NotFound) => b"HTTP/1.0 404 Not Found",
         (Version::V11, Status::NotFound) => b"HTTP/1.1 404 Not Found",
     };
-    serialize(line, body)
+    serialize(line, body, method != b"HEAD")
 }
 
 pub(super) fn response(version: Option<Version>) -> Option<Vec<u8>> {
     match version {
-        Some(version) => handler_response(version, Status::Ok, b"OK\n"),
-        None => serialize(b"HTTP/1.0 400 Bad Request", b"Bad Request\n"),
+        Some(version) => handler_response(version, Status::Ok, b"OK\n", b"GET"),
+        None => bad_request(false),
     }
+}
+
+pub(super) fn bad_request(is_head: bool) -> Option<Vec<u8>> {
+    serialize(b"HTTP/1.0 400 Bad Request", b"Bad Request\n", !is_head)
 }
 
 #[cfg(test)]
@@ -298,11 +318,11 @@ fn raw_target_is_not_decoded_or_normalized() {
 #[test]
 fn invalid_request_lines() {
     let lines: &[&[u8]] = &[b"GET  / HTTP/1.0", b"GET /  HTTP/1.0", b"GET / HTTP/1.1 ",
-        b"GET\t/ HTTP/1.0", b"POST / HTTP/1.0", b"GET / HTTP/2.0", b"GET * HTTP/1.0",
+        b"GET\t/ HTTP/1.0", b"CONNECT / HTTP/1.0", b"GET / HTTP/2.0", b"GET * HTTP/1.0",
         b"GET / http/1.0", b"GET / HTTP/01.1", b"GET / HTTP/1.10", b"GET / HTTP/1.1\t",
         b"GET http://x/ HTTP/1.0", b"GET /# HTTP/1.0", b"GET /% HTTP/1.0",
         b"GET /%0g HTTP/1.0", b"GET /\xff HTTP/1.0", b"GET /\\ HTTP/1.0"];
-    for line in lines { assert!(request_line(line, false).is_none()); }
+    for line in lines { assert!(request_line(line).is_none()); }
 }
 
 #[test]
@@ -317,11 +337,11 @@ fn rejected_fields_and_framing() {
         let mut request = b"GET / HTTP/1.1\r\n".to_vec();
         request.extend_from_slice(field);
         request.extend_from_slice(b"\r\n\r\n");
-        assert!(matches!(parse(&request), Progress::Reject));
+        assert!(matches!(parse(&request), Progress::Reject(_)));
     }
-    assert!(matches!(parse(b"GET / HTTP/1.0\n\n"), Progress::Reject));
-    assert!(matches!(parse(b"GET / HTTP/1.0\rX"), Progress::Reject));
-    assert!(matches!(parse(b"GET / HTTP/1.0\r\nHost:a\r\nHost:b\r\n\r\n"), Progress::Reject));
+    assert!(matches!(parse(b"GET / HTTP/1.0\n\n"), Progress::Reject(_)));
+    assert!(matches!(parse(b"GET / HTTP/1.0\rX"), Progress::Reject(_)));
+    assert!(matches!(parse(b"GET / HTTP/1.0\r\nHost:a\r\nHost:b\r\n\r\n"), Progress::Reject(_)));
     assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:\t000 \r\n\r\n"),
         Progress::Complete(Version::V10, _)));
 }
@@ -335,8 +355,8 @@ fn field_value_bytes() {
     }
     assert!(matches!(parse(b"GET / HTTP/1.1\r\nHost: \texample.test\t \r\nContent-Length: \t00 \t\r\n\r\n"),
         Progress::Complete(Version::V11, _)));
-    assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:0 0\r\n\r\n"), Progress::Reject));
-    assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:0\t0\r\n\r\n"), Progress::Reject));
+    assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:0 0\r\n\r\n"), Progress::Reject(_)));
+    assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:0\t0\r\n\r\n"), Progress::Reject(_)));
 }
 
 #[test]
@@ -369,7 +389,7 @@ fn host_authority_is_bounded_and_unambiguous() {
         let mut request = b"GET / HTTP/1.1\r\nHost: ".to_vec();
         request.extend_from_slice(host);
         request.extend_from_slice(b"\r\n\r\n");
-        assert!(matches!(parse(&request), Progress::Reject));
+        assert!(matches!(parse(&request), Progress::Reject(_)));
     }
 }
 
@@ -394,9 +414,9 @@ fn fixed_response_bytes() {
 #[test]
 fn response_length_boundary() {
     let body = vec![b'x'; BODY_LIMIT];
-    let wire = serialize(b"HTTP/1.0 200 OK", &body).unwrap();
+    let wire = serialize(b"HTTP/1.0 200 OK", &body, true).unwrap();
     let prefix = b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Length: 65536\r\n\r\n";
     assert!(wire.starts_with(prefix));
     assert_eq!(&wire[prefix.len()..], body.as_slice());
-    assert!(serialize(b"HTTP/1.0 200 OK", &vec![0; BODY_LIMIT + 1]).is_none());
+    assert!(serialize(b"HTTP/1.0 200 OK", &vec![0; BODY_LIMIT + 1], true).is_none());
 }

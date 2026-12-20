@@ -38,7 +38,7 @@ The override supplies Rattle to both the consumer and Fang; neither Fang nor Rat
 
 ### Consumer routing verification
 
-FANG-007 is in progress. A separate [consumer loopback test](../tests/consumer/routing.rt) registers ordered method-and-path routes, sends requests to `serve_one_with_routes`, and checks the response bytes. It covers handler data and responses, first-match precedence, unmatched routes, invalid framing, and constructor limits. The consumer job explicitly selects the loopback target with proofs enabled:
+FANG-007 is in progress. A separate [consumer loopback test](../tests/consumer/routing.rt) registers ordered method-and-path routes, sends requests to `serve_one_with_routes`, and checks the response bytes. It covers handler data and responses, first-match precedence, unmatched routes, HEAD response framing, CONNECT rejection, invalid framing, and constructor limits. The consumer job explicitly selects the loopback target with proofs enabled:
 
 ```sh
 bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:routing_loopback_test

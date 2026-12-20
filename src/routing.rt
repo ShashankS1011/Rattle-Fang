@@ -8,15 +8,16 @@ pub struct Route {
 }
 
 impl Route {
-    /// Create a route by copying a valid method token and origin-form path.
+    /// Create a route by copying a supported method token and origin-form path.
     ///
     /// The path must not include a query, and both values must fit the request-line limit.
     /// The handler cannot capture application state and runs synchronously during dispatch.
-    /// Returns `None` when either route key is invalid or too long.
+    /// `CONNECT` is unsupported. Returns `None` when either key is invalid, unsupported,
+    /// or too long.
     pub fn new(method: &[u8], path: &[u8], handler: fn(&Request) -> Response) -> Option<Self> {
         let key_limit = protocol::LINE_LIMIT - b"  HTTP/1.1\r\n".len();
         if method.len() > key_limit || path.len() > key_limit - method.len()
-            || !protocol::method_token(method) || path.contains(&b'?') || !protocol::target(path) {
+            || !protocol::routed_method(method) || path.contains(&b'?') || !protocol::target(path) {
             return None;
         }
         Some(Self { method: method.to_vec(), path: path.to_vec(), handler })

@@ -47,11 +47,11 @@ fn exchange(mut stream: TcpStream, start: Instant, routes: Option<&[Route]>) -> 
         Progress::Complete(version, request) => match routes {
             Some(routes) => {
                 let response = routing::dispatch(routes, &request);
-                protocol::handler_response(version, response.status, &response.body)
+                protocol::handler_response(version, response.status, &response.body, request.method())
             }
             None => protocol::response(Some(version)),
         },
-        Progress::Reject => protocol::response(None),
+        Progress::Reject(is_head) => protocol::bad_request(is_head),
         Progress::More => return None,
     }?;
     let write_start = Instant::try_now().ok()?;
@@ -73,7 +73,14 @@ fn deadline_includes_elapsed_time() {
     assert_eq!(budget_left(Duration::from_secs(6)), None);
 }
 
-/// Accept one connection. Connection-local failures close only that stream.
+/// Accept one connection and send the fixed response for a valid bodyless GET.
+///
+/// The call blocks in `accept` and handles the accepted connection before returning.
+/// Connection-local read and write failures close the stream without failing this call.
+///
+/// # Errors
+///
+/// Returns an error when accepting a connection fails.
 pub fn serve_one(listener: &TcpListener) -> io::Result<()> {
     accept_one(listener, None)
 }
@@ -82,7 +89,18 @@ pub fn serve_one(listener: &TcpListener) -> io::Result<()> {
 ///
 /// The ordered route slice is borrowed for this call. Handlers run synchronously after
 /// the complete head passes validation; an empty table or miss returns a fixed 404.
-/// The request remains bodyless, and the I/O deadlines do not bound handler execution.
+/// Lookup is linear in the route count. The request remains bodyless, and the I/O
+/// deadlines do not bound handler execution. `HEAD` responses omit the body while
+/// retaining the representation length; `CONNECT` is rejected.
+///
+/// # Errors
+///
+/// Returns an error when accepting a connection fails. Connection-local read and write
+/// failures close the stream without failing this call.
+///
+/// # Panics
+///
+/// A panic in a handler terminates the process; Rattle does not unwind.
 pub fn serve_one_with_routes(listener: &TcpListener, routes: &[Route]) -> io::Result<()> {
     accept_one(listener, Some(routes))
 }
