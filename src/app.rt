@@ -72,6 +72,9 @@ impl App {
     /// Append a router-wide layer. Entered layers finalize responses in reverse order.
     pub fn layer(&mut self, layer: ContextLayer) { self.builder.push_global_layer(layer); }
 
+    /// Enable the compiled router's fixed nosniff policy for successful and early matched responses.
+    pub fn enable_nosniff(&mut self) { self.builder.enable_nosniff(); }
+
     /// Compile without binding; use the result with a separately configured Server.
     pub fn into_router(self) -> io::Result<Router> { self.builder.build().map_err(invalid_route) }
 

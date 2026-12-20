@@ -1,0 +1,80 @@
+#![dialect(Rust)]
+
+use fang::{App, ApplicationError, ContextLayer, Request, RequestValues, Response, Router};
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::time::Duration;
+
+fn early(req: &Request, _: &mut RequestValues) -> Result<Option<Response>, ApplicationError> {
+    if req.path() == b"/early" { Ok(Some(Response::no_content())) } else { Ok(None) }
+}
+
+fn finalize(req: &Request, _: &mut RequestValues, response: &mut Response) -> Result<(), ApplicationError> {
+    if req.path() == b"/collision" {
+        response.add_header(b"x-content-type-options", b"private").unwrap();
+        Ok(())
+    } else {
+        response.add_header(b"X-Final", b"yes").map_err(|_| ApplicationError::Internal)
+    }
+}
+
+fn ready(req: &Request, _: &mut RequestValues) -> Result<Response, ApplicationError> {
+    assert!(req.path() != b"/early");
+    Response::text("ready\n")
+}
+
+fn exchange(router: &Router, input: &[u8]) -> io::Result<Vec<u8>> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let timeout = Duration::from_secs(5);
+    let address = listener.local_addr()?;
+    let mut client = TcpStream::connect_timeout(&address, timeout)?;
+    client.set_write_timeout(Some(timeout))?;
+    client.set_read_timeout(Some(timeout))?;
+    client.write_all(input)?;
+    client.shutdown(Shutdown::Write)?;
+    fang::serve_one_with_router(&listener, router)?;
+    let mut wire = Vec::new();
+    client.read_to_end(&mut wire)?;
+    Ok(wire)
+}
+
+fn main() -> io::Result<()> {
+    let input = b"GET /ready HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let mut app = App::new();
+    app.get(b"/ready", ready)?;
+    app.layer(ContextLayer { pre: Some(early), post: Some(finalize) });
+    let router = app.into_router()?;
+    assert_eq!(exchange(&router, input)?.as_slice(),
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Final: yes\r\nContent-Length: 6\r\n\r\nready\n");
+
+    let mut app = App::new();
+    app.get(b"/ready", ready)?;
+    app.get(b"/early", ready)?;
+    app.get(b"/collision", ready)?;
+    app.layer(ContextLayer { pre: Some(early), post: Some(finalize) });
+    app.enable_nosniff();
+    let router = app.into_router()?;
+    assert_eq!(exchange(&router, input)?.as_slice(),
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nX-Final: yes\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 6\r\n\r\nready\n");
+    assert_eq!(exchange(&router, b"GET /early HTTP/1.1\r\nHost: localhost\r\n\r\n")?.as_slice(),
+        b"HTTP/1.1 204 No Content\r\nConnection: close\r\nX-Final: yes\r\nX-Content-Type-Options: nosniff\r\n\r\n");
+    assert_eq!(exchange(&router, b"GET /collision HTTP/1.1\r\nHost: localhost\r\n\r\n")?.as_slice(),
+        b"HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 22\r\n\r\nInternal Server Error\n");
+
+    let outside_policy: &[(&[u8], &[u8])] = &[
+        (b"GET /ready HTTP/1.1\r\n\r\n",
+            b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n"),
+        (b"GET /missing HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 10\r\n\r\nNot Found\n"),
+        (b"POST /ready HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nAllow: GET\r\nContent-Length: 19\r\n\r\nMethod Not Allowed\n"),
+    ];
+    for &(request, expected) in outside_policy {
+        let wire = exchange(&router, request)?;
+        assert!(!wire.as_slice().split(|byte| *byte == b'\n').any(|line| {
+            line.split(|byte| *byte == b':').next().unwrap_or(b"").eq_ignore_ascii_case(b"X-Content-Type-Options")
+        }));
+        assert_eq!(wire.as_slice(), expected);
+    }
+    Ok(())
+}

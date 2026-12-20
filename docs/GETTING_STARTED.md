@@ -33,6 +33,10 @@ The health request needs no framing fields; its handler receives an empty `Reque
 
 The listener blocks in `accept` if no client connects. Each call handles one connection, not a stream of requests. The example has no concurrency or graceful shutdown and is not a production server. See the [design](DESIGN.md) for request limits, middleware ordering, and error responses.
 
+## Opt in to `nosniff`
+
+Call `App::enable_nosniff()` before compiling the application to append `X-Content-Type-Options: nosniff` to normal and early responses from matched routes. It is off by default and does not change parser rejections, path misses, or method mismatches. If a matched response already sets the field or leaves insufficient response-metadata capacity, Fang discards that response and sends its fixed redacted `500 Internal Server Error`; the callback-error policy does not run. The [proof-enabled consumer example](../tests/consumer/nosniff_example.rt) checks the exact wire responses.
+
 ## Read and write metadata
 
 In a handler, use `request.header_values(name)` for borrowed, trimmed values in wire order. An empty result means no match; a present empty value is a single empty slice. `request.raw_query()` distinguishes a missing query from an empty one. Use `request.query_pairs()` for up to 32 decoded byte pairs, including duplicates. A decoding error is not automatically a 400: choose `Status::BadRequest` to send an application response, or propagate the error for Fang's fixed 500.

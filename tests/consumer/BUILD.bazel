@@ -97,6 +97,15 @@ program_test(
 )
 
 program_test(
+    name = "nosniff_example",
+    root = "nosniff_example.rt",
+    srcs = ["nosniff_example.rt"],
+    deps = ["@fang//:fang", "@rattle//library/std"],
+    interpret = False,
+    loopback = True,
+)
+
+program_test(
     name = "standalone_server",
     root = "standalone_server.rt",
     srcs = ["standalone_server.rt"],
