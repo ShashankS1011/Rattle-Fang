@@ -251,6 +251,10 @@ Every implementation task requires proof-enabled checks on GitHub-hosted `ubuntu
   - **Verification:** [PR #26 checks](https://github.com/hvckfy/Rattle-Fang/pull/26/checks) passed at `7aa41718b8cbe25b0242e67def2ac926b392ea5a`; merged as `3f5f7bc6ca688bf469625efa4cb894660a368fc9`.
   - **Acceptance:** A proof-enabled downstream target compiles and runs the exact documented minimal example; a separate loopback consumer test covers method helpers/custom methods, nested groups, middleware order and early/error behavior, state isolation, misses/parser bypass, response helpers/limits, HEAD and 204 framing, and normal startup failures. Preserve close-after-one low-level APIs. Run named root, consumer, docs, package, and extracted-archive checks on the pinned hosted Linux toolchain. Update README and getting-started/design/status documentation only with behavior verified by those checks.
 
+- [ ] **FANG-031: Evaluate responsive network scheduling and apply measured improvements** — In progress
+  - **Scope:** The initial change uses the pinned Linux `poll` wrapper only as a scheduling hint for serial and concurrent nonblocking accept. Preserve bounded idle stop observation, listener ownership, queue transitions and the public API. Continue by evaluating supported wakeable shutdown, a bounded epoll reactor, native Rattle async scheduling, worker/admission behavior and buffer reuse against pinned proof contracts.
+  - **Acceptance:** Proof-enabled hosted tests cover timeout, interrupted and spurious wakes, invalid descriptors, fatal errors and stop; existing loopback and shutdown-ordering checks pass. Compare before/after under the same hosted benchmark workload, then record feasibility and evidence for the remaining scheduling candidates without weakening proofs.
+
 ## MVP non-goals
 
 - Production readiness or support guarantees for Fang or Rattle.
