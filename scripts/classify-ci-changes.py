@@ -17,19 +17,19 @@ def classify(paths):
         elif path.rsplit("/", 1)[-1] == ".gitattributes":
             # Attributes can affect both checkout and archive contents.
             checks.update(exchange=True, consumer=True, release=True)
-        elif path.startswith("docs/") or path.lower().endswith((".md", ".mdx")) or path in {
+        elif path.lower().endswith((".md", ".mdx")) or path in {
             ".github/workflows/docs.yml",
             "scripts/check-docs.py",
             "scripts/test-check-docs.py",
         }:
             continue
         elif path.startswith("tests/consumer/"):
-            checks["consumer"] = True
+            checks.update(consumer=True, release=True)
         elif path.startswith("tests/"):
-            checks["exchange"] = True
+            checks.update(exchange=True, release=True)
         else:
             # The consumer depends on the root Fang module. Check unknown paths too.
-            checks.update(exchange=True, consumer=True)
+            checks.update(exchange=True, consumer=True, release=True)
     return checks
 
 
