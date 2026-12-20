@@ -90,8 +90,8 @@ pub fn serve_one(listener: &TcpListener) -> io::Result<()> {
 /// The ordered route slice is borrowed for this call. Handlers run synchronously after
 /// the complete head passes validation; an empty table or miss returns a fixed 404.
 /// Lookup is linear in the route count. The request remains bodyless, and the I/O
-/// deadlines do not bound handler execution. `HEAD` responses omit the body while
-/// retaining the representation length; `CONNECT` is rejected.
+/// deadlines do not bound handler execution. `HEAD` responses omit both their payload
+/// and `Content-Length`; `CONNECT` is rejected.
 ///
 /// # Errors
 ///
