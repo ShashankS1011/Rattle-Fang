@@ -24,16 +24,31 @@ fn budget_left(elapsed: Duration) -> Option<Duration> {
 }
 
 // A rejected head has a response; EOF and transport failures do not.
-fn read_head(stream: &mut TcpStream, start: Instant, routed: bool) -> Option<Progress> {
+fn read_request(stream: &mut TcpStream, start: Instant, routed: bool) -> Option<Progress> {
     let mut head = Head::new(routed);
     let mut buf = [0; 1024];
     loop {
         stream.set_read_timeout(Some(remaining(start)?)).ok()?;
         let n = stream.read(&mut buf).ok()?;
         if n == 0 { return None; }
-        for &b in &buf[..n] {
-            match head.push(b) {
+        for i in 0..n {
+            match head.push(buf[i]) {
                 Progress::More => (),
+                Progress::Complete(version, mut request) => {
+                    let tail = &buf[i + 1..n];
+                    let mut offset = 0;
+                    while offset < tail.len() && offset < request.body.len() {
+                        request.body[offset] = tail[offset];
+                        offset += 1;
+                    }
+                    while offset < request.body.len() {
+                        stream.set_read_timeout(Some(remaining(start)?)).ok()?;
+                        let count = stream.read(&mut request.body[offset..]).ok()?;
+                        if count == 0 { return None; }
+                        offset += count;
+                    }
+                    return Some(Progress::Complete(version, request));
+                }
                 decision => return Some(decision),
             }
         }
@@ -41,7 +56,7 @@ fn read_head(stream: &mut TcpStream, start: Instant, routed: bool) -> Option<Pro
 }
 
 fn exchange(mut stream: TcpStream, start: Instant, routes: Option<&[Route]>, middleware: &[Middleware]) -> Option<()> {
-    let decision = read_head(&mut stream, start, routes.is_some())?;
+    let decision = read_request(&mut stream, start, routes.is_some())?;
     remaining(start)?;
     let wire = match decision {
         Progress::Complete(version, request) => match routes {
@@ -52,6 +67,7 @@ fn exchange(mut stream: TcpStream, start: Instant, routes: Option<&[Route]>, mid
             None => protocol::response(Some(version)),
         },
         Progress::Reject(is_head) => protocol::bad_request(is_head),
+        Progress::TooLarge(is_head) => protocol::too_large(is_head),
         Progress::More => return None,
     }?;
     let write_start = Instant::try_now().ok()?;
@@ -73,7 +89,7 @@ fn deadline_includes_elapsed_time() {
     assert_eq!(budget_left(Duration::from_secs(6)), None);
 }
 
-/// Accept one connection and send the fixed response for a valid bodyless GET.
+/// Accept one connection and send the fixed response for a complete, valid GET.
 ///
 /// The call blocks in `accept` and handles the accepted connection before returning.
 /// Connection-local read and write failures close the stream without failing this call.
@@ -85,11 +101,11 @@ pub fn serve_one(listener: &TcpListener) -> io::Result<()> {
     accept_one(listener, None, &[])
 }
 
-/// Accept one connection and dispatch its validated head to the first matching route.
+/// Accept one connection and dispatch its complete request to the first matching route.
 ///
 /// The ordered route slice is borrowed for this call. Handlers run synchronously after
-/// the complete head passes validation; an empty table or miss returns a fixed 404.
-/// Lookup is linear in the route count. The request remains bodyless, and the I/O
+/// the head passes validation and the declared body (at most 64 KiB) arrives.
+/// An empty table or miss returns a fixed 404. Lookup is linear in the route count. The I/O
 /// deadlines do not bound handler execution. `HEAD` responses omit both their payload
 /// and `Content-Length`; `CONNECT` is rejected.
 ///

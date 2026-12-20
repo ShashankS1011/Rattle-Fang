@@ -8,12 +8,13 @@ pub struct Request {
     method: Vec<u8>,
     target: Vec<u8>,
     path_end: usize,
+    pub(super) body: Vec<u8>,
 }
 
 impl Request {
     fn from_line(method: &[u8], target: &[u8]) -> Self {
         let path_end = target.iter().position(|b| *b == b'?').unwrap_or(target.len());
-        Self { method: method.to_vec(), target: target.to_vec(), path_end }
+        Self { method: method.to_vec(), target: target.to_vec(), path_end, body: Vec::new() }
     }
 
     /// Return the original validated method token.
@@ -24,6 +25,9 @@ impl Request {
 
     /// Return the original validated origin-form target, including any query.
     pub fn target(&self) -> &[u8] { &self.target }
+
+    /// Borrow the exact declared body bytes; absent or zero length yields an empty slice.
+    pub fn body(&self) -> &[u8] { &self.body }
 }
 
 /// A response status supported by the initial routed exchange.
@@ -114,7 +118,7 @@ fn request_line(line: &[u8]) -> Option<(Version, Request)> {
 #[derive(Default)]
 struct Fields {
     host: bool,
-    length: bool,
+    length: Option<usize>,
 }
 
 fn ows(b: u8) -> bool {
@@ -194,8 +198,15 @@ impl Fields {
             self.host = true;
         } else if name.eq_ignore_ascii_case(b"content-length") {
             let value = trim_ows(value);
-            if self.length || value.is_empty() || !value.iter().all(|b| *b == b'0') { return false; }
-            self.length = true;
+            if self.length.is_some() || value.is_empty() { return false; }
+            let mut length: usize = 0;
+            for &b in value {
+                if !b.is_ascii_digit() { return false; }
+                // At the 64 KiB cap this step is at most 65536 * 10 + 9,
+                // even for a head full of digits. Above the cap only syntax is checked.
+                if length <= BODY_LIMIT { length = length * 10 + (b - b'0') as usize; }
+            }
+            self.length = Some(length);
         } else if name.eq_ignore_ascii_case(b"transfer-encoding") || name.eq_ignore_ascii_case(b"expect")
             || name.eq_ignore_ascii_case(b"upgrade") {
             return false;
@@ -208,6 +219,7 @@ pub(super) enum Progress {
     More,
     Complete(Version, Request),
     Reject(bool),
+    TooLarge(bool),
 }
 
 pub(super) struct Head {
@@ -243,10 +255,13 @@ impl Head {
         }
         if self.line.pop() != Some(b'\r') { return self.reject(); }
         if self.line.is_empty() {
-            let Some((version, request)) = self.request.take() else { return self.reject() };
+            let Some((version, mut request)) = self.request.take() else { return self.reject() };
             if matches!(version, Version::V11) && !self.fields.host {
                 return Progress::Reject(request.method() == b"HEAD");
             }
+            let length = self.fields.length.unwrap_or(0);
+            if length > BODY_LIMIT { return Progress::TooLarge(request.method() == b"HEAD"); }
+            request.body.resize(length, 0);
             return Progress::Complete(version, request);
         }
         if self.request.is_some() {
@@ -300,6 +315,10 @@ pub(super) fn bad_request(is_head: bool) -> Option<Vec<u8>> {
     serialize(b"HTTP/1.0 400 Bad Request", b"Bad Request\n", is_head)
 }
 
+pub(super) fn too_large(is_head: bool) -> Option<Vec<u8>> {
+    serialize(b"HTTP/1.0 413 Content Too Large", b"Content Too Large\n", is_head)
+}
+
 pub(super) fn internal_error(version: Version, is_head: bool) -> Option<Vec<u8>> {
     let line: &[u8] = match version {
         Version::V10 => b"HTTP/1.0 500 Internal Server Error",
@@ -341,7 +360,8 @@ fn invalid_request_lines() {
 fn rejected_fields_and_framing() {
     let fields: &[&[u8]] = &[b"", b"Host:\t ", b"Host:a\r\nHOST:b", b"Host :x", b":x",
         b"Host:a\r\n Fold:x", b"Host:a\r\nX@:y", b"Host:a\r\nX:\x7f",
-        b"Host:a\r\nContent-Length:", b"Host:a\r\nContent-Length:1",
+        b"Host:a\r\nContent-Length:", b"Host:a\r\nContent-Length:-1",
+        b"Host:a\r\nContent-Length:99999999999999999999x",
         b"Host:a\r\nContent-Length:0,0", b"Host:a\r\nContent-Length:+0",
         b"Host:a\r\nContent-Length:0\r\ncontent-length:0",
         b"Host:a\r\nTRANSFER-ENCODING:", b"Host:a\r\nExpect:", b"Host:a\r\nUpgrade:"];
@@ -356,6 +376,26 @@ fn rejected_fields_and_framing() {
     assert!(matches!(parse(b"GET / HTTP/1.0\r\nHost:a\r\nHost:b\r\n\r\n"), Progress::Reject(_)));
     assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:\t000 \r\n\r\n"),
         Progress::Complete(Version::V10, _)));
+}
+
+#[test]
+fn head_accepts_bounded_length_declarations() {
+    let prefix = b"GET / HTTP/1.0\r\nContent-Length:";
+    let suffix = b"65536\r\n\r\n";
+    let mut head = prefix.to_vec();
+    head.resize(HEAD_LIMIT - suffix.len(), b'0');
+    head.extend_from_slice(suffix);
+    assert!(matches!(parse(&head), Progress::Complete(Version::V10, _)));
+
+    let mut oversized = prefix.to_vec();
+    oversized.extend_from_slice(b"65536");
+    oversized.resize(HEAD_LIMIT - 4, b'9');
+    oversized.extend_from_slice(b"\r\n\r\n");
+    assert!(matches!(parse(&oversized), Progress::TooLarge(false)));
+    assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:65537\r\n\r\n"),
+        Progress::TooLarge(false)));
+    assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:184467440737095516160\r\n\r\n"),
+        Progress::TooLarge(false)));
 }
 
 #[test]
