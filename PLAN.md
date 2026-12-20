@@ -231,11 +231,12 @@ Every implementation task requires proof-enabled checks on GitHub-hosted `ubuntu
   - **Dependencies:** FANG-012, FANG-013, FANG-016.
   - **Acceptance:** Consumer tests cover valid and malformed boundaries, oversized fields/files, duplicate fields, traversal filenames, interrupted writes, and cleanup.
 
-- [ ] **FANG-026: Evaluate TLS, HTTP/2, and WebSocket integrations** — Planned
+- [x] **FANG-026: Evaluate TLS, HTTP/2, and WebSocket integrations** — Done; native integrations deferred
   - **Objective:** Determine whether secure and upgraded transports can be supported without unsupported guarantees.
   - **Scope:** Inspect maintained implementations against pinned Rattle/ABI, ownership, platform, dependency and proof constraints. Do not write cryptography or use unverified FFI as a security claim.
   - **Dependencies:** FANG-016, FANG-019.
   - **Acceptance:** Either an independently reviewed, hosted interoperability prototype meets documented security/proof criteria, or the exact upstream limitation and reason to defer each protocol are recorded. HTTP/2 and WebSockets are not claimed without successful end-to-end checks.
+  - **Verification:** At pinned Rattle revision `3237c1496bb7566637d2bacf51c67d8c984d4e56`, `std` provides no native TLS, HTTP/2, or WebSocket implementation. TLS would introduce foreign-code trust for handshake, identity, key, and transport behavior without a whole-executable theorem. HTTP/2 additionally needs connection/stream ownership, flow control, header limits, and cancellation that Fang's complete-request HTTP/1 exchange does not provide. WebSocket upgrade is rejected and the exchange has no socket-and-buffer handoff. The exact limitations and conditions for reopening each evaluation are recorded in [Status](docs/STATUS.md#transport-integration-evaluation). No candidate dependency or interoperability prototype was approved or tested.
 
 ### Phase 10: Developer experience
 
