@@ -256,7 +256,50 @@ fn check_metadata() -> io::Result<()> {
     Ok(())
 }
 
+fn json_string(request: &Request) -> Result<Response, RequestError> {
+    let decoded = match request.json().and_then(|text| text.decode_string()) {
+        Ok(bytes) => bytes,
+        Err(_) => return Ok(Response::new(Status::BadRequest, b"Bad Request\n".to_vec()).unwrap()),
+    };
+    let bytes = fang::quote_json_string(&decoded).map_err(|_| "JSON encoding failed")?;
+    Response::json(Status::Ok, bytes).map_err(|_| "invalid JSON response")
+}
+
+fn check_json() -> io::Result<()> {
+    let routes = [Route::new(b"POST", b"/json", json_string).unwrap()];
+    let prefix = b"POST /json HTTP/1.0\r\n";
+    let fields: &[&[u8]] = &[b"", b"Content-Type:text/plain\r\n",
+        b"Content-Type:application/json, application/json\r\n",
+        b"Content-Type:application/json\r\ncontent-type:application/json\r\n",
+        b"Content-Type:application/json; charset=UTF-8\r\n"];
+    for &field in fields {
+        let mut wire = prefix.to_vec();
+        wire.extend_from_slice(field);
+        wire.extend_from_slice(b"Content-Length:9\r\n\r\n\"private\"");
+        check(&routes, &wire, BAD)?;
+    }
+    check(&routes, b"POST /json HTTP/1.0\r\nContent-Type:application/json\r\nContent-Length:8\r\n\r\n\"private", BAD)?;
+    check(&routes, b"POST /json HTTP/1.0\r\nContent-Type:Application/JSON; charset=utf-8\r\nContent-Length:14\r\n\r\n\"\\uD83D\\uDE03\"",
+        b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 6\r\n\r\n\"\xf0\x9f\x98\x83\"")?;
+
+    let mut max = vec![b'"'];
+    max.resize(65535, b'x');
+    max.push(b'"');
+    let mut wire = prefix.to_vec();
+    wire.extend_from_slice(b"Content-Type:application/json\r\nContent-Length:65536\r\n\r\n");
+    wire.extend_from_slice(&max);
+    let mut expected = b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 65536\r\n\r\n".to_vec();
+    expected.extend_from_slice(&max);
+    check(&routes, &wire, &expected)?;
+    max.push(b' ');
+    assert!(matches!(Response::json(Status::Ok, max), Err(fang::JsonError::TooLarge)));
+    assert!(matches!(Response::json(Status::NoContent, b"null".to_vec()), Err(fang::JsonError::NoContent)));
+    assert!(matches!(Response::json(Status::Ok, b"private".to_vec()), Err(fang::JsonError::Invalid)));
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
+    check_json()?;
     check_metadata()?;
     check_middleware()?;
     check_bodies()?;
