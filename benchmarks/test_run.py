@@ -1,8 +1,11 @@
 import tempfile
+import subprocess
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from run import diagnostic_cases, tcp_snapshot, trace_overhead
+from run import (binary_identity, calibrate_send_q, diagnostic_cases, listener_cases, listener_context, observe_client,
+                 observed, queue_row, tcp_snapshot, trace_overhead, unavailable)
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -30,3 +33,175 @@ class DiagnosticTests(unittest.TestCase):
         pairs = trace_overhead(samples)
         self.assertEqual(len(pairs), 8)
         self.assertTrue(all(pair["batch_elapsed_delta_percent"] == 50 for pair in pairs))
+
+
+class ListenerTests(unittest.TestCase):
+    endpoint = "127.0.0.1:4096"
+    line = "LISTEN 0 128 127.0.0.1:4096 0.0.0.0:* ino:42 sk:10"
+
+    def test_exact_single_listener(self):
+        self.assertEqual(queue_row(self.line, self.endpoint), dict(inode=42, recv_q=0, send_q=128))
+        for text in ("", self.line + "\n" + self.line, self.line.replace("4096", "40960"),
+                     self.line.replace("LISTEN", "ESTAB"), self.line.replace("ino:42", "ino:0"),
+                     self.line.replace("ino:42", "ino:42 ino:43"), self.line.replace("0 128", "? 128")):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                queue_row(text, self.endpoint)
+
+    def test_namespace_and_descriptor_required(self):
+        with tempfile.TemporaryDirectory() as temp, patch("run.read_queue") as read:
+            proc = Path(temp)
+            for name in ("self", "17"):
+                (proc / name / "ns").mkdir(parents=True)
+                (proc / name / "ns/net").symlink_to("net:[1]")
+            (proc / "17/fd").mkdir()
+            somaxconn = proc / "sys/net/core/somaxconn"
+            somaxconn.parent.mkdir(parents=True)
+            somaxconn.write_text("128\n")
+            calibration = dict(status="passed", netns="net:[1]", somaxconn=128)
+            fd = proc / "17/fd/8"
+            fd.symlink_to("socket:[420]")
+            read.return_value = queue_row(self.line, self.endpoint)
+            self.assertIn("reason", listener_context(17, 4096, calibration, proc)["identity"])
+            fd.unlink()
+            fd.symlink_to("socket:[42]")
+            ctx = listener_context(17, 4096, calibration, proc)
+            self.assertEqual(ctx["identity"]["value"]["fd"], "8")
+            self.assertIn("reason", ctx["sysctls"]["net/ipv4/tcp_syncookies"])
+            read.reset_mock()
+            failed = dict(status="unavailable", reason="indistinguishable")
+            self.assertIn("indistinguishable", listener_context(17, 4096, failed, proc)["identity"]["reason"])
+            read.assert_not_called()
+            somaxconn.write_text("512\n")
+            self.assertIn("no longer matches", listener_context(17, 4096, calibration, proc)["identity"]["reason"])
+            read.assert_not_called()
+            somaxconn.write_text("128\n")
+            somaxconn.unlink()
+            self.assertIn("somaxconn unavailable", listener_context(17, 4096, calibration, proc)["identity"]["reason"])
+            read.assert_not_called()
+            somaxconn.write_text("128\n")
+            observer_netns = proc / "self/ns/net"
+            observer_netns.unlink()
+            self.assertIn(
+                "observer network namespace unavailable",
+                listener_context(17, 4096, calibration, proc)["identity"]["reason"],
+            )
+            read.assert_not_called()
+            observer_netns.symlink_to("net:[2]")
+            read.reset_mock()
+            server_netns = proc / "17/ns/net"
+            server_netns.unlink()
+            self.assertIn(
+                "server network namespace unavailable",
+                listener_context(17, 4096, calibration, proc)["identity"]["reason"],
+            )
+            read.assert_not_called()
+            server_netns.symlink_to("net:[1]")
+            self.assertIn("reason", listener_context(17, 4096, calibration, proc)["identity"])
+            read.assert_not_called()
+
+    def test_disposable_listener_calibration(self):
+        for limit, queues, inode, reason in ((128, (64, 128), 42, None),
+                                             (32, (32, 32), 42, "indistinguishable"),
+                                             (128, (64, 256), 42, "differs"),
+                                             (128, (64,), 43, "inode mismatch")):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as temp, \
+                    patch("run.socket.socket") as create, patch("run.read_queue") as read:
+                proc = Path(temp)
+                for directory in ("self/fd", "self/ns", "sys/net/core"):
+                    (proc / directory).mkdir(parents=True)
+                (proc / "self/ns/net").symlink_to("net:[1]")
+                (proc / "self/fd/8").symlink_to("socket:[42]")
+                (proc / "sys/net/core/somaxconn").write_text(str(limit))
+                listener = create.return_value.__enter__.return_value
+                listener.fileno.return_value = 8
+                listener.getsockname.return_value = ("127.0.0.1", 4096)
+                read.side_effect = [dict(recv_q=0, send_q=q, inode=inode) for q in queues]
+                result = calibrate_send_q(proc)
+                self.assertEqual(create.return_value.__exit__.call_count, len(queues))
+                self.assertEqual([call.args[0] for call in listener.listen.call_args_list], [64, 256][:len(queues)])
+                if reason is None:
+                    self.assertEqual(result["status"], "passed")
+                    self.assertEqual([p["send_q"] for p in result["probes"]], list(queues))
+                else:
+                    self.assertEqual(result["status"], "unavailable")
+                    self.assertIn(reason, result["reason"])
+
+    def test_queue_sampling_requires_identity_and_matching_inode(self):
+        for enabled, identity, reason in ((True, unavailable("unknown owner"), "unknown owner"),
+                                          (False, observed({"inode": 42}), "disabled"),
+                                          (True, observed({"inode": 41}), "inode changed")):
+            with patch("run.subprocess.Popen") as popen, patch("run.read_queue") as read:
+                client = popen.return_value.__enter__.return_value
+                client.poll.return_value = None
+                read.return_value = queue_row(self.line, self.endpoint)
+                data = {}
+                observe_client([], None, None, {}, 4096, identity, enabled, data)
+                self.assertEqual(read.call_count, int(enabled and identity["value"] is not None))
+                self.assertEqual(data["samples"], [])
+                self.assertIn(reason, data["stop_reason"])
+
+    def test_sampler_spaces_calls_from_completion_and_caps(self):
+        now = 0.0
+        starts = []
+
+        def read(port, timeout):
+            nonlocal now
+            starts.append(now)
+            now += 0.030
+            return queue_row(self.line, self.endpoint)
+
+        def wait(timeout):
+            nonlocal now
+            if timeout < 1:
+                now += timeout
+                raise subprocess.TimeoutExpired([], timeout)
+            client.poll.return_value = 0
+
+        with patch("run.subprocess.Popen") as popen, patch("run.time.monotonic", lambda: now), \
+                patch("run.read_queue", read), patch("run.SS_LIMIT", 3):
+            client = popen.return_value.__enter__.return_value
+            client.poll.return_value = None
+            client.wait.side_effect = wait
+            data = {}
+            observe_client([], None, None, {}, 4096, observed({"inode": 42}), True, data)
+            self.assertTrue(data["truncated"])
+            self.assertEqual(len(starts), 3)
+            self.assertAlmostEqual(starts[-1], 0.1)
+            self.assertAlmostEqual(data["samples"][1]["start_gap_ms"], 50)
+            self.assertAlmostEqual(data["samples"][1]["duration_ms"], 30)
+
+    def test_client_timeout_reaps_process(self):
+        with patch("run.subprocess.Popen") as popen:
+            client = popen.return_value.__enter__.return_value
+            client.poll.return_value = None
+            client.wait.side_effect = [subprocess.TimeoutExpired([], 120), -9]
+            data = {}
+            with self.assertRaises(subprocess.TimeoutExpired):
+                observe_client([], None, None, {}, 4096, unavailable("no identity"), True, data)
+            client.kill.assert_called_once_with()
+            client.wait.assert_called_with()
+            self.assertIn("timed out", data["stop_reason"])
+
+    def test_process_matrix_and_artifact_identity(self):
+        cases = list(listener_cases())
+        self.assertEqual(len(cases), 24)
+        stock = set()
+        for first, second in zip(cases[::2], cases[1::2], strict=True):
+            framework, workload, clients, mode, rep, condition = first
+            self.assertEqual(first[1:], second[1:])
+            self.assertEqual((framework, second[0]), ("fang", "gin") if rep == 1 else ("gin", "fang"))
+            self.assertEqual((workload, mode), ("json", "new-tcp"))
+            cell = (clients, condition["requests"], condition["stagger_ms"])
+            if condition["trace"] and condition["sampling"]:
+                stock.add((rep, cell))
+            else:
+                self.assertEqual(cell, (1024, 4096, 0))
+                self.assertNotEqual(condition["trace"], condition["sampling"])
+        self.assertEqual(stock, {(rep, cell) for rep in (1, 2) for cell in
+                                 ((64, 4096, 0), (1024, 4096, 0), (1024, 4096, 50), (1024, 16384, 0))})
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp) / "client"
+            binary.write_bytes(b"abc")
+            self.assertEqual(binary_identity({"client": binary})["client"], {
+                "bytes": 3, "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            })

@@ -2,12 +2,14 @@
 """Run the pinned loopback benchmark executables on a GitHub-hosted Linux runner."""
 
 import argparse
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import platform
 import resource
+import socket
 import statistics
 import subprocess
 import sys
@@ -21,6 +23,8 @@ EXTENDED_CLIENTS = (64, 256, 1024)
 WORKLOADS = ("plaintext", "json")
 SERVER_TIMEOUT = 10
 CLIENT_TIMEOUT = 120
+SS_INTERVAL = 0.020
+SS_LIMIT = 512
 
 
 def unavailable(reason):
@@ -96,7 +100,159 @@ def tcp_snapshot(root=Path("/proc/net")):
     return counters
 
 
-def request_phase(client, port, workload, clients, per_client, batch, logs, phase, env, pid=None, diagnostic=None):
+def queue_row(text, endpoint):
+    rows = [line.split() for line in text.splitlines() if line.strip()]
+    if len(rows) != 1:
+        raise ValueError(f"expected one filtered listener, found {len(rows)}")
+    fields = rows[0]
+    if len(fields) < 6 or fields[0] != "LISTEN" or fields[3] != endpoint:
+        raise ValueError("unexpected listener state or endpoint")
+    inodes = [field[4:] for field in fields[5:] if field.startswith("ino:")]
+    if len(inodes) != 1 or not inodes[0].isdecimal() or int(inodes[0]) <= 0:
+        raise ValueError("missing or ambiguous listener inode")
+    if not all(q.isdecimal() for q in fields[1:3]):
+        raise ValueError("invalid listener queues")
+    return dict(inode=int(inodes[0]), recv_q=int(fields[1]), send_q=int(fields[2]))
+
+
+def read_queue(port, timeout=1):
+    output = subprocess.check_output(
+        ["ss", "-H", "-O", "-4", "-l", "-t", "-n", "-e", "src", f"127.0.0.1:{port}"],
+        text=True, timeout=timeout, stderr=subprocess.PIPE,
+    )
+    return queue_row(output, f"127.0.0.1:{port}")
+
+
+def correlate_socket(fd_dir, inode):
+    for fd in fd_dir.iterdir():
+        try:
+            if os.readlink(fd) == f"socket:[{inode}]":
+                return fd.name
+        except FileNotFoundError:
+            continue  # Another descriptor closed during enumeration.
+    raise ValueError("socket inode not found in server descriptors")
+
+
+def calibrate_send_q(proc=Path("/proc")):
+    calibration = dict(status="unavailable", probes=[])
+    try:
+        calibration["netns"] = os.readlink(proc / "self/ns/net")
+        limit = int((proc / "sys/net/core/somaxconn").read_text())
+        calibration["somaxconn"] = limit
+        if limit < 0:
+            raise ValueError("invalid negative somaxconn")
+        for requested in (64, 256):
+            probe = dict(requested=requested, expected=min(requested, limit))
+            calibration["probes"].append(probe)
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(requested)
+                host, port = listener.getsockname()
+                probe["endpoint"] = f"{host}:{port}"
+                row = read_queue(port)
+                fd = listener.fileno()
+                if os.readlink(proc / "self/fd" / str(fd)) != f"socket:[{row['inode']}]":
+                    raise ValueError("calibration socket inode mismatch")
+                probe.update(fd=fd, **row)
+            if probe["send_q"] != probe["expected"]:
+                raise ValueError("observed Send-Q differs from min(requested, somaxconn)")
+        if len({probe["send_q"] for probe in calibration["probes"]}) != 2:
+            raise ValueError("calibration Send-Q outcomes are indistinguishable")
+        calibration["status"] = "passed"
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        calibration["reason"] = str(error)
+    return calibration
+
+
+def listener_context(pid, port, calibration, proc=Path("/proc")):
+    context = dict(pid=pid, endpoint=f"127.0.0.1:{port}", sysctls={})
+    for key, path in (("observer_netns", proc / "self/ns/net"), ("server_netns", proc / str(pid) / "ns/net")):
+        try:
+            context[key] = observed(os.readlink(path))
+        except OSError as error:
+            context[key] = unavailable(str(error))
+    for name in ("net/core/somaxconn", "net/ipv4/tcp_max_syn_backlog", "net/ipv4/tcp_syncookies",
+                 "net/ipv4/tcp_abort_on_overflow"):
+        try:
+            context["sysctls"][name] = observed(int((proc / "sys" / name).read_text()))
+        except (ValueError, OSError) as error:
+            context["sysctls"][name] = unavailable(str(error))
+    try:
+        if calibration["status"] != "passed":
+            raise ValueError(f"Send-Q calibration unavailable: {calibration['reason']}")
+        observer_netns = context["observer_netns"]
+        server_netns = context["server_netns"]
+        somaxconn = context["sysctls"]["net/core/somaxconn"]
+        if observer_netns["status"] != "measured":
+            raise ValueError(f"observer network namespace unavailable: {observer_netns['reason']}")
+        if server_netns["status"] != "measured":
+            raise ValueError(f"server network namespace unavailable: {server_netns['reason']}")
+        if somaxconn["status"] != "measured":
+            raise ValueError(f"somaxconn unavailable: {somaxconn['reason']}")
+        if (observer_netns["value"] != calibration["netns"]
+                or somaxconn["value"] != calibration["somaxconn"]):
+            raise ValueError("calibrated namespace or somaxconn no longer matches")
+        if server_netns["value"] != observer_netns["value"]:
+            raise ValueError("shared network namespace not verified")
+        row = read_queue(port)
+        fd = correlate_socket(proc / str(pid) / "fd", row["inode"])
+        context["identity"] = observed(dict(row, fd=fd))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        context["identity"] = unavailable(str(error))
+    return context
+
+
+def observe_client(command, out, err, env, port, identity, enabled, telemetry):
+    samples = telemetry["samples"] = []
+    reason = "sampling disabled by condition" if not enabled else identity.get("reason")
+    telemetry.update(min_interval_ms=SS_INTERVAL * 1000, cap=SS_LIMIT, truncated=False, stop_reason=reason)
+    with subprocess.Popen(command, stdout=out, stderr=err, env=env) as client:
+        origin = time.monotonic()
+        deadline = origin + CLIENT_TIMEOUT
+        previous = None
+        try:
+            while not reason and client.poll() is None:
+                start = time.monotonic()
+                if start >= deadline:
+                    raise subprocess.TimeoutExpired(command, CLIENT_TIMEOUT)
+                try:
+                    row = read_queue(port, min(1, deadline - start))
+                    if row["inode"] != identity["value"]["inode"]:
+                        raise ValueError("listener inode changed")
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    reason = str(error)
+                    break
+                end = time.monotonic()
+                if client.poll() is not None:
+                    reason = "client exited during ss; final reading excluded"
+                    break
+                samples.append(dict(row, offset_ms=(start - origin) * 1000, duration_ms=(end - start) * 1000,
+                                    start_gap_ms=(start - previous) * 1000 if previous is not None else None))
+                previous = start
+                if len(samples) >= SS_LIMIT:
+                    telemetry["truncated"] = True
+                    reason = "sample cap reached"
+                    break
+                # Wait after completion, never replay missed sampling slots.
+                try:
+                    client.wait(timeout=min(SS_INTERVAL, max(0, deadline - end)))
+                except subprocess.TimeoutExpired:
+                    pass
+            telemetry["stop_reason"] = reason or "client exited"
+            client.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            telemetry["stop_reason"] = "client process timed out"
+            raise
+        finally:
+            if client.poll() is None:
+                client.kill()
+                client.wait()
+            telemetry["window_ms"] = (time.monotonic() - origin) * 1000
+    return client
+
+
+def request_phase(client, port, workload, clients, per_client, batch, logs, phase, env, pid=None, diagnostic=None,
+                  listener=None):
     stdout = logs / f"{phase}.json"
     command = [client, "-port", str(port), "-workload", workload, "-clients", str(clients),
                "-requests", str(per_client), "-batch", str(batch)]
@@ -107,13 +263,20 @@ def request_phase(client, port, workload, clients, per_client, batch, logs, phas
         tcp_before = tcp_snapshot()
     with stdout.open("w") as out, (logs / f"{phase}.stderr.log").open("w") as err:
         before = cpu_snapshot(pid) if pid is not None else None
-        completed = subprocess.run(
-            command,
-            stdout=out, stderr=err, env=env, timeout=CLIENT_TIMEOUT,
-        )
-        after = cpu_snapshot(pid) if pid is not None else None
+        try:
+            if listener is None:
+                completed = subprocess.run(command, stdout=out, stderr=err, env=env, timeout=CLIENT_TIMEOUT)
+            else:
+                listener["sampling"] = {}
+                listener["tcp_before"] = tcp_before
+                completed = observe_client(command, out, err, env, port, listener["identity"],
+                                           diagnostic["sampling"], listener["sampling"])
+        finally:
+            after = cpu_snapshot(pid) if pid is not None else None
+            if listener is not None:
+                listener["tcp_after"] = tcp_snapshot()
     if diagnostic:
-        tcp_after = tcp_snapshot()
+        tcp_after = listener["tcp_after"] if listener is not None else tcp_snapshot()
     raw = json.loads(stdout.read_text())
     times = sorted(raw["latency_ns"])
     expected = clients * per_client
@@ -155,7 +318,7 @@ def request_phase(client, port, workload, clients, per_client, batch, logs, phas
     return result, cpu_percent(before, after)
 
 
-def sample(framework, workload, clients, mode, repetition, binaries, output, env, diagnostic=None):
+def sample(framework, workload, clients, mode, repetition, binaries, output, env, diagnostic=None, calibration=None):
     prefix = f"{diagnostic['variant']}-" if diagnostic else ""
     logs = output / f"{prefix}{workload}-{mode}-{clients}-{repetition}-{framework}"
     logs.mkdir()
@@ -185,10 +348,12 @@ def sample(framework, workload, clients, mode, repetition, binaries, output, env
                     if report[phase]["status"] != "passed":
                         raise RuntimeError(f"{phase} workload failed")
 
+                if diagnostic and "sampling" in diagnostic:
+                    report["listener"] = listener_context(server.pid, port, calibration)
                 report["measurement"], report["server_cpu_percent"] = request_phase(
                     binaries["client"], port, workload, clients,
                     (diagnostic["requests"] if diagnostic else REQUESTS) // clients, batch, logs, "measurement", env,
-                    server.pid, diagnostic,
+                    server.pid, diagnostic, report.get("listener"),
                 )
                 report["server_peak_rss_bytes"] = peak_rss(server.pid)
                 if report["measurement"]["status"] != "passed":
@@ -217,6 +382,13 @@ def summary(report):
         return (f"## Manual batch diagnostics: {report['status']}\n\n"
                 f"{len(report['samples'])} sample records. See `diagnostic-results.json` and the "
                 "per-sample timelines; this is not a routine or extended comparison.\n")
+    if report["matrix"] == "listener":
+        rows = report["samples"]
+        identified = sum(bool(r.get("listener", {}).get("identity", {}).get("value")) for r in rows)
+        sampled = sum(bool(r.get("listener", {}).get("sampling", {}).get("samples")) for r in rows)
+        return (f"## Stock listener observation: workload {report['status']}\n\n"
+                f"{len(rows)} process records; {identified} listeners identified; {sampled} with queue readings. "
+                "Inspect coverage and missing reasons in `listener-results.json` before interpreting queues.\n")
 
     lines = [
         "## Fang vs. Gin loopback benchmark",
@@ -332,9 +504,32 @@ def trace_overhead(samples):
     ]
 
 
+def listener_cases():
+    for clients, requests, stagger in ((64, REQUESTS, 0), (1024, REQUESTS, 0),
+                                      (1024, REQUESTS, 50), (1024, 16384, 0)):
+        conditions = [("stock", True, True)]
+        if (clients, requests, stagger) == (1024, REQUESTS, 0):
+            conditions += [("unsampled", True, False), ("untraced", False, True)]
+        for rep in range(1, REPETITIONS + 1):
+            for arm, trace, sampling in (conditions if rep % 2 else reversed(conditions)):
+                for framework in (("fang", "gin") if rep % 2 else ("gin", "fang")):
+                    yield framework, "json", clients, "new-tcp", rep, dict(
+                        variant=f"{arm}-{requests}-{stagger}ms", requests=requests,
+                        trace=trace, sampling=sampling, stagger_ms=stagger,
+                    )
+
+
+def binary_identity(binaries):
+    result = {}
+    for name, path in binaries.items():
+        with path.open("rb") as binary:
+            result[name] = dict(bytes=path.stat().st_size, sha256=hashlib.file_digest(binary, "sha256").hexdigest())
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--matrix", choices=("routine", "extended", "diagnostic"), required=True)
+    parser.add_argument("--matrix", choices=("routine", "extended", "diagnostic", "listener"), required=True)
     parser.add_argument("--bin-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -349,13 +544,26 @@ def main():
     levels = ROUTINE_CLIENTS + EXTENDED_CLIENTS if args.matrix == "extended" else ROUTINE_CLIENTS
 
     def publish():
-        filename = "diagnostic-results.json" if args.matrix == "diagnostic" else "results.json"
+        filename = f"{args.matrix}-results.json" if args.matrix in ("listener", "diagnostic") else "results.json"
         (args.output / filename).write_text(json.dumps(report, indent=2) + "\n")
         (args.output / "summary.md").write_text(summary(report))
 
-    if args.matrix == "diagnostic":
-        for framework, workload, clients, mode, repetition, diagnostic in diagnostic_cases():
-            row = sample(framework, workload, clients, mode, repetition, binaries, args.output, env, diagnostic)
+    if args.matrix in ("diagnostic", "listener"):
+        if args.matrix == "listener":
+            report["metadata"].update(binaries=binary_identity(binaries), fang_proofs=True,
+                                      gin_build_flags=["-mod=readonly", "-trimpath"], client_build_flags=["-trimpath"])
+            report["metadata"]["fang_requested_backlog"] = {
+                "requested": 128, "evidence_kind": "pinned upstream stdlib source",
+                "repository": "https://github.com/anthropics/rattle",
+                "commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+                "path": "rattle/library/third_party/rust/std/src/net/tcp.rt",
+                "observed_syscall_argument": False,
+            }
+            report["send_q_calibration"] = calibrate_send_q()
+        cases = listener_cases() if args.matrix == "listener" else diagnostic_cases()
+        for framework, workload, clients, mode, repetition, diagnostic in cases:
+            row = sample(framework, workload, clients, mode, repetition, binaries, args.output, env, diagnostic,
+                         report.get("send_q_calibration"))
             report["samples"].append(row)
             if row["status"] != "passed":
                 report["status"] = "failed"
@@ -363,7 +571,8 @@ def main():
                 print(f"{row['logs']}: {row['reason']}", file=sys.stderr)
                 return 1
             publish()
-        report["trace_overhead_pairs"] = trace_overhead(report["samples"])
+        if args.matrix == "diagnostic":
+            report["trace_overhead_pairs"] = trace_overhead(report["samples"])
         report["status"] = "passed"
         publish()
         return 0
