@@ -92,10 +92,10 @@ The [project plan](../PLAN.md) defines the sequence:
 - Complete: middleware and recoverable request errors (FANG-008).
 - Complete: executable example and getting-started guide (FANG-009).
 - In progress, publication blocked: a reproducible source-only `v0.1.0` release under the owner-approved Apache-2.0 license (FANG-010); the exact external prerequisite is an effective rule that restricts tag creation and prevents updates/deletion, including bypasses.
-- In progress: bounded fixed-length request bodies (FANG-012).
-- In progress: request metadata and safe response helpers (FANG-013).
-- Planned: dynamic routes/groups (FANG-014).
-- In progress: [bounded JSON validation and string helpers](DESIGN.md#bounded-json-pending-hosted-verification) (FANG-015); proof-enabled protocol and consumer verification is pending.
+- Complete: bounded fixed-length request bodies (FANG-012); exact-head hosted checks passed.
+- Complete: request metadata and safe response helpers (FANG-013); exact-head hosted checks passed.
+- Pending hosted verification: FANG-014's [compiled router](DESIGN.md#compiled-pattern-routing-pending-hosted-verification). The root `//:protocol_test` includes pattern and dispatch checks; the dependent [group example](../tests/consumer/group_example.rt) adds exact wire checks under `//:group_example_test`. Earlier exact-router results do not verify these targets at this revision.
+- Complete: [bounded JSON validation and string helpers](DESIGN.md#bounded-json-implemented-hosted-verification-passed) (FANG-015); exact-head hosted checks passed.
 - Planned: a continuous standalone server and bounded concurrent lifecycle (FANG-016, FANG-019).
 - Planned: scoped state/middleware and explicit security policies (FANG-017–018, FANG-022).
 - Planned: persistent HTTP/1, chunked bodies, streaming/SSE, files/uploads, transport evaluation, and performance baselines (FANG-020–027).

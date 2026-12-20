@@ -50,7 +50,7 @@ jobs:
       - name: Test matched, unmatched and invalid requests from the consumer
         working-directory: tests/consumer
         run: |
-          bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:routing_loopback_test
+          bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:routing_loopback_test //:group_example_test
       - name: Run the getting-started health example
         working-directory: tests/consumer
         run: |

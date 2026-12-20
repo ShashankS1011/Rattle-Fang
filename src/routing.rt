@@ -21,7 +21,7 @@ impl Route {
     /// `CONNECT` is unsupported. Returns `None` when either key is invalid, unsupported,
     /// or too long.
     pub fn new(method: &[u8], path: &[u8], handler: fn(&Request) -> Result<Response, RequestError>) -> Option<Self> {
-        let key_limit = protocol::LINE_LIMIT - b"  HTTP/1.1\r\n".len();
+        let key_limit = key_limit();
         if method.len() > key_limit || path.len() > key_limit - method.len()
             || !protocol::routed_method(method) || path.contains(&b'?') || !protocol::target(path) {
             return None;
@@ -33,13 +33,271 @@ impl Route {
 pub(super) fn dispatch(routes: &[Route], middleware: &[Middleware], request: &Request) -> Result<Response, RequestError> {
     for route in routes {
         if route.method.as_slice() == request.method() && route.path.as_slice() == request.path() {
-            for &callback in middleware {
-                if let Some(response) = callback(request)? {
-                    return Ok(response);
-                }
-            }
-            return (route.handler)(request);
+            return invoke(middleware, route.handler, request);
         }
     }
+    not_found()
+}
+
+fn key_limit() -> usize { protocol::LINE_LIMIT - b"  HTTP/1.1\r\n".len() }
+const CAPTURE_LIMIT: usize = 16;
+const ALLOW_LIMIT: usize = 2048;
+type Handler = fn(&Request) -> Result<Response, RequestError>;
+type Capture = (Vec<u8>, usize, usize);
+
+fn not_found() -> Result<Response, RequestError> {
     Response::new(Status::NotFound, b"Not Found\n".to_vec()).ok_or("invalid not-found response")
+}
+
+fn invoke(chain: &[Middleware], handler: Handler, request: &Request) -> Result<Response, RequestError> {
+    for &callback in chain {
+        if let Some(response) = callback(request)? { return Ok(response); }
+    }
+    handler(request)
+}
+
+fn compose_path(prefix: &[u8], local: &[u8]) -> Result<Vec<u8>, RequestError> {
+    if local.len() > key_limit() - prefix.len() || local.contains(&b'?') || !protocol::target(local) {
+        return Err("invalid router path");
+    }
+    let mut path = prefix.to_vec();
+    path.extend_from_slice(local);
+    Ok(path)
+}
+
+/// An owned literal namespace and its inherited pre-handler callbacks.
+pub struct RouteGroup {
+    prefix: Vec<u8>,
+    middleware: Vec<Middleware>,
+}
+
+impl RouteGroup {
+    /// Copy a literal prefix and its callbacks. Joining preserves every slash.
+    pub fn new(prefix: &[u8], middleware: &[Middleware]) -> Result<Self, RequestError> {
+        Self { prefix: Vec::new(), middleware: Vec::new() }.nested(prefix, middleware)
+    }
+
+    /// Append a literal prefix and callbacks without changing the parent.
+    pub fn nested(&self, prefix: &[u8], middleware: &[Middleware]) -> Result<Self, RequestError> {
+        let path = compose_path(&self.prefix, prefix)?;
+        let mut chain = self.middleware.as_slice().to_vec();
+        chain.extend_from_slice(middleware);
+        Ok(Self { prefix: path, middleware: chain })
+    }
+}
+
+// Keep empty literals (including the final one) distinct from an absent segment.
+enum Segment {
+    Literal(Vec<u8>),
+    Param(Vec<u8>),
+    Wild(Vec<u8>),
+}
+
+impl Segment {
+    fn rank(&self) -> u8 {
+        match self { Self::Literal(_) => 2, Self::Param(_) => 1, Self::Wild(_) => 0 }
+    }
+}
+
+fn compile(path: &[u8], pattern_start: usize) -> Result<Vec<Segment>, RequestError> {
+    let mut segments = Vec::new();
+    let mut names: Vec<&[u8]> = Vec::new();
+    let mut terminal = false;
+    let mut start = 1;
+    for part in path[1..].split(|b| *b == b'/') {
+        if terminal { return Err("nonterminal wildcard"); }
+        if start < pattern_start {
+            segments.push(Segment::Literal(part.to_vec()));
+        } else if part.starts_with(b":") || part.starts_with(b"*") {
+            let name = &part[1..];
+            if name.is_empty() || !(name[0].is_ascii_alphabetic() || name[0] == b'_')
+                || !name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                || names.contains(&name) || names.len() == CAPTURE_LIMIT {
+                return Err("invalid route capture");
+            }
+            names.push(name);
+            terminal = part[0] == b'*';
+            segments.push(if terminal { Segment::Wild(name.to_vec()) } else { Segment::Param(name.to_vec()) });
+        } else {
+            if part.contains(&b':') || part.contains(&b'*') { return Err("embedded route marker"); }
+            segments.push(Segment::Literal(part.to_vec()));
+        }
+        start += part.len() + 1;
+    }
+    Ok(segments)
+}
+
+fn same_shape(a: &[Segment], b: &[Segment]) -> bool {
+    if a.len() != b.len() { return false; }
+    for i in 0..a.len() {
+        match (&a[i], &b[i]) {
+            (Segment::Literal(x), Segment::Literal(y)) => if x != y { return false; },
+            (x, y) => if x.rank() != y.rank() { return false; },
+        }
+    }
+    true
+}
+
+// Called only for two complete matches of the same path. Equal-rank literals
+// must have matched identical bytes; equal ranks throughout imply a duplicate.
+fn outranks(a: &[Segment], b: &[Segment]) -> bool {
+    for (x, y) in a.iter().zip(b.iter()) {
+        if x.rank() != y.rank() { return x.rank() > y.rank(); }
+    }
+    false
+}
+
+struct Entry {
+    method: Vec<u8>,
+    segments: Vec<Segment>,
+    middleware: Vec<Middleware>,
+    handler: Handler,
+}
+
+impl Entry {
+    fn matches(&self, path: &[u8], mut captures: Option<&mut Vec<Capture>>) -> bool {
+        let mut start = 1;
+        for seg in &self.segments {
+            if start > path.len() { return false; }
+            let tail = &path[start..];
+            let end = match seg {
+                Segment::Wild(_) => path.len(),
+                _ => start + tail.iter().position(|b| *b == b'/').unwrap_or(tail.len()),
+            };
+            match seg {
+                Segment::Literal(value) => if value.as_slice() != &path[start..end] { return false; },
+                Segment::Param(name) | Segment::Wild(name) => {
+                    if start == end { return false; }
+                    if let Some(out) = &mut captures { out.push((name.as_slice().to_vec(), start, end)); }
+                }
+            }
+            start = end + 1;
+        }
+        start > path.len()
+    }
+}
+
+/// Setup-time builder for opt-in pattern routing.
+pub struct RouterBuilder {
+    entries: Vec<Entry>,
+    middleware: Vec<Middleware>,
+}
+
+impl RouterBuilder {
+    /// Copy the callbacks applied before group and route middleware.
+    pub fn new(middleware: &[Middleware]) -> Self {
+        Self { entries: Vec::new(), middleware: middleware.to_vec() }
+    }
+
+    /// Register a pattern or return an error without changing the table.
+    pub fn add_pattern(&mut self, method: &[u8], pattern: &[u8],
+        handler: fn(&Request) -> Result<Response, RequestError>, middleware: &[Middleware]) -> Result<(), RequestError> {
+        self.add(method, &[], pattern, handler, &[], middleware)
+    }
+
+    /// Register a pattern below an owned group, without retaining a group borrow.
+    pub fn add_group_pattern(&mut self, group: &RouteGroup, method: &[u8], pattern: &[u8],
+        handler: fn(&Request) -> Result<Response, RequestError>, middleware: &[Middleware]) -> Result<(), RequestError> {
+        self.add(method, &group.prefix, pattern, handler, &group.middleware, middleware)
+    }
+
+    fn add(&mut self, method: &[u8], prefix: &[u8], pattern: &[u8], handler: Handler, group: &[Middleware], local: &[Middleware]) -> Result<(), RequestError> {
+        let path = compose_path(prefix, pattern)?;
+        if method.len() > key_limit() - path.len() || !protocol::routed_method(method) {
+            return Err("invalid route method or key length");
+        }
+        let segments = compile(&path, prefix.len() + 1)?;
+        if self.entries.iter().any(|e| e.method.as_slice() == method && same_shape(&segments, &e.segments)) {
+            return Err("duplicate route shape");
+        }
+        let mut middleware = self.middleware.as_slice().to_vec();
+        middleware.extend_from_slice(group);
+        middleware.extend_from_slice(local);
+        self.entries.push(Entry { method: method.to_vec(), segments, middleware, handler });
+        Ok(())
+    }
+
+    /// Reject configurations whose combined distinct method list exceeds 2048 bytes.
+    pub fn build(mut self) -> Result<Router, RequestError> {
+        self.entries.sort_unstable_by(|a, b| a.method.as_slice().cmp(&b.method.as_slice()));
+        let mut size = 0;
+        for i in 0..self.entries.len() {
+            let method = &self.entries[i].method;
+            if i != 0 && *method == self.entries[i - 1].method { continue; }
+            if i != 0 { size += 2; }
+            size += method.len();
+            if size > ALLOW_LIMIT { return Err("router method list too long"); }
+        }
+        Ok(Router { entries: self.entries })
+    }
+}
+
+/// Immutable, reusable flat route table.
+pub struct Router {
+    entries: Vec<Entry>,
+}
+
+impl Router {
+    pub(super) fn dispatch(&self, request: &mut Request) -> Result<Response, RequestError> {
+        let mut winner: Option<&Entry> = None;
+        for entry in &self.entries {
+            if entry.method.as_slice() == request.method() && entry.matches(request.path(), None) {
+                if winner.map_or(true, |w| outranks(&entry.segments, &w.segments)) { winner = Some(entry); }
+            }
+        }
+        if let Some(entry) = winner {
+            let mut captures = Vec::new();
+            entry.matches(request.path(), Some(&mut captures));
+            request.captures = captures;
+            return invoke(&entry.middleware, entry.handler, request);
+        }
+        let mut allow = Vec::new();
+        let mut last: &[u8] = &[];
+        for entry in &self.entries {
+            if last != entry.method.as_slice() && entry.matches(request.path(), None) {
+                if !allow.is_empty() { allow.extend_from_slice(b", "); }
+                last = entry.method.as_slice();
+                allow.extend_from_slice(last);
+            }
+        }
+        if allow.is_empty() { not_found() } else { Ok(Response::method_not_allowed(allow)) }
+    }
+}
+
+#[cfg(test)]
+fn unused(_: &Request) -> Result<Response, RequestError> { panic!("setup must not run a handler") }
+
+#[test]
+fn pattern_grammar_and_conflicts() {
+    let mut builder = RouterBuilder::new(&[]);
+    let invalid: &[&[u8]] = &[b"", b"x", b"/:", b"/*", b"/:a/:a", b"/:x/*x", b"/:9id", b"/:a-b",
+        b"/p:x", b"/na*me", b"/*tail/", b"/*tail/more", b"/?x", b"/%zz"];
+    for &path in invalid { assert!(builder.add_pattern(b"GET", path, unused, &[]).is_err()); }
+    let mut path = Vec::new();
+    for i in 0..CAPTURE_LIMIT { path.extend_from_slice(b"/:v"); path.push(b'a' + i as u8); }
+    builder.add_pattern(b"GET", &path, unused, &[]).unwrap();
+    path.extend_from_slice(b"/:_more1");
+    assert!(builder.add_pattern(b"GET", &path, unused, &[]).is_err());
+    assert!(RouteGroup::new(b"/:_api", &[]).is_ok());
+    let group = RouteGroup::new(b"/api", &[]).unwrap().nested(b"/v1", &[]).unwrap();
+    builder.add_group_pattern(&group, b"GET", b"/:_Name0//", unused, &[]).unwrap();
+    assert!(builder.add_pattern(b"GET", b"/api/v1/:other//", unused, &[]).is_err());
+    let literal_group = RouteGroup::new(b"/literal:part/*star", &[]).unwrap();
+    builder.add_group_pattern(&literal_group, b"GET", b"/:id", unused, &[]).unwrap();
+    builder.add_pattern(b"get", b"/api/v1/:other//", unused, &[]).unwrap();
+    assert!(builder.add_pattern(b"CONNECT", b"/", unused, &[]).is_err());
+    assert!(builder.add_pattern(b"M\r\nX", b"/", unused, &[]).is_err());
+}
+
+#[test]
+fn aggregate_allow_boundary_counts_only_distinct_tokens() {
+    for extra in 0..2 {
+        let mut builder = RouterBuilder::new(&[]);
+        let a = vec![b'A'; 1023];
+        let b = vec![b'B'; 1023 + extra];
+        builder.add_pattern(&a, b"/", unused, &[]).unwrap();
+        builder.add_pattern(&a, b"/alt", unused, &[]).unwrap();
+        builder.add_pattern(&b, b"/", unused, &[]).unwrap();
+        assert_eq!(builder.build().is_ok(), extra == 0);
+    }
 }

@@ -6,7 +6,7 @@ mod routing;
 
 pub use crate::json::{quote_json_string, JsonError, JsonText};
 pub use crate::protocol::{Request, Response, Status};
-pub use crate::routing::{Middleware, RequestError, Route};
+pub use crate::routing::{Middleware, RequestError, Route, RouteGroup, Router, RouterBuilder};
 
 use crate::protocol::{Head, Progress};
 use std::io::{self, Read, Write};
@@ -68,16 +68,27 @@ fn read_request(stream: &mut TcpStream, start: Instant, routed: bool) -> Option<
     }
 }
 
-fn exchange(mut stream: TcpStream, start: Instant, routes: Option<&[Route]>, middleware: &[Middleware]) -> Option<()> {
-    let decision = read_request(&mut stream, start, routes.is_some())?;
+enum Service<'a> {
+    Fixed,
+    Exact(&'a [Route], &'a [Middleware]),
+    Compiled(&'a Router),
+}
+
+fn exchange(mut stream: TcpStream, start: Instant, service: Service) -> Option<()> {
+    let decision = read_request(&mut stream, start, !matches!(&service, Service::Fixed))?;
     remaining(start)?;
     let wire = match decision {
-        Progress::Complete(version, request) => match routes {
-            Some(routes) => match routing::dispatch(routes, middleware, &request) {
-                Ok(response) => protocol::handler_response(version, &response, request.method()),
-                Err(_) => protocol::internal_error(version, request.method() == b"HEAD"),
-            },
-            None => protocol::response(Some(version)),
+        Progress::Complete(version, mut request) => {
+            let result = match service {
+                Service::Exact(routes, chain) => Some(routing::dispatch(routes, chain, &request)),
+                Service::Compiled(router) => Some(router.dispatch(&mut request)),
+                Service::Fixed => None,
+            };
+            match result {
+                None => protocol::response(Some(version)),
+                Some(Ok(response)) => protocol::handler_response(version, &response, request.method()),
+                Some(Err(_)) => protocol::internal_error(version, request.method() == b"HEAD"),
+            }
         },
         Progress::Reject(is_head) => protocol::bad_request(is_head),
         Progress::TooLarge(is_head) => protocol::too_large(is_head),
@@ -111,7 +122,7 @@ fn deadline_includes_elapsed_time() {
 ///
 /// Returns an error when accepting a connection fails.
 pub fn serve_one(listener: &TcpListener) -> io::Result<()> {
-    accept_one(listener, None, &[])
+    accept_one(listener, Service::Fixed)
 }
 
 /// Accept one connection and dispatch its complete request to the first matching route.
@@ -150,13 +161,20 @@ pub fn serve_one_with_routes(listener: &TcpListener, routes: &[Route]) -> io::Re
 ///
 /// A middleware or handler panic aborts the process.
 pub fn serve_one_with_middleware(listener: &TcpListener, routes: &[Route], middleware: &[Middleware]) -> io::Result<()> {
-    accept_one(listener, Some(routes), middleware)
+    accept_one(listener, Service::Exact(routes, middleware))
 }
 
-fn accept_one(listener: &TcpListener, routes: Option<&[Route]>, middleware: &[Middleware]) -> io::Result<()> {
+/// Serve one exchange with compiled patterns. Only a complete method/path match
+/// enters middleware. A path-only match returns 405 with explicit allowed methods.
+/// Blocking, error and panic behavior is the same as `serve_one_with_middleware`.
+pub fn serve_one_with_router(listener: &TcpListener, router: &Router) -> io::Result<()> {
+    accept_one(listener, Service::Compiled(router))
+}
+
+fn accept_one(listener: &TcpListener, service: Service) -> io::Result<()> {
     let (stream, _) = listener.accept()?;
     if let Ok(start) = Instant::try_now() {
-        let _ = exchange(stream, start, routes, middleware);
+        let _ = exchange(stream, start, service);
     }
     Ok(())
 }

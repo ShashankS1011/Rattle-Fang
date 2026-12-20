@@ -118,10 +118,10 @@ Gin is the functional reference; Echo, Chi, and Axum provide alternative designs
 
 | Capability | Representative framework behavior | Fang state and roadmap |
 | --- | --- | --- |
-| Server and protocol | Gin `Engine.Run`/TLS; Echo `Start`/`Shutdown`; Chi implements `net/http.Handler`; Axum `serve` supports configured HTTP transports. | **Implemented:** bounded HTTP/1 subset and one request per call. **Planned:** request bodies (FANG-012), standalone serial serving (FANG-016), concurrency/shutdown (FANG-019), keep-alive/chunking (FANG-020–021). TLS/HTTP/2/3 are not implemented; evaluate supported integrations in FANG-026. |
-| Routing | Gin and Echo groups and parameters; Chi `Group`, `Route`, `Mount`; Axum captures, nesting, merge, and fallbacks. | **Implemented:** ordered exact method/path matching. **Planned:** method-specific parameter routes, groups, precedence, conflicts, 404/405/`Allow` behavior (FANG-014). |
-| Request and response | Gin/Echo contexts expose request data and response helpers; Chi composes standard request/response types; Axum uses extractors and `IntoResponse`. | **Implemented:** read-only method, target, and path; bounded owned response body; fixed status set. **Planned:** bounded request body (FANG-012), headers/query/cookies, validated status/response metadata, text/HTML/binary and negotiation helpers (FANG-013), explicit application state (FANG-017). |
-| Binding and representation | Gin/Echo bind query, forms, and JSON with validation; Chi uses standard or separate codecs; Axum provides typed query/form/JSON extractors. | Fixed-length body framing (FANG-012); query decoding (FANG-013). **Pending hosted verification:** bounded JSON text and string helpers (FANG-015). No form-body binding, object binding, or XML codec. |
+| Server and protocol | Gin `Engine.Run`/TLS; Echo `Start`/`Shutdown`; Chi implements `net/http.Handler`; Axum `serve` supports configured HTTP transports. | **Implemented:** bounded HTTP/1 subset, fixed-length request bodies, and one request per call. **Planned:** standalone serial serving (FANG-016), concurrency/shutdown (FANG-019), keep-alive/chunking (FANG-020–021). TLS/HTTP/2/3 are not implemented; evaluate supported integrations in FANG-026. |
+| Routing | Gin and Echo groups and parameters; Chi `Group`, `Route`, `Mount`; Axum captures, nesting, merge, and fallbacks. | **Implemented:** ordered exact method/path matching. **In progress:** opt-in compiled patterns, groups, precedence, conflicts, 404/405/`Allow` behavior (FANG-014); hosted verification pending. |
+| Request and response | Gin/Echo contexts expose request data and response helpers; Chi composes standard request/response types; Axum uses extractors and `IntoResponse`. | **Implemented:** read-only method, target, and path; bounded request/response bodies; request headers/query; validated response status and metadata helpers. **Planned:** text/HTML/binary and negotiation helpers, explicit application state (FANG-017). |
+| Binding and representation | Gin/Echo bind query, forms, and JSON with validation; Chi uses standard or separate codecs; Axum provides typed query/form/JSON extractors. | **Implemented:** fixed-length body framing, query decoding, and bounded JSON text/string helpers. **Not implemented:** form-body binding, object binding, or XML. |
 | Middleware and errors | Gin supports ordered middleware, abort, and recovery; Echo supports global/group/route middleware and central error handling; Chi composes `http.Handler`; Axum composes Tower layers and error mapping. | **Implemented:** matched-route pre-handler callbacks, short-circuiting, fallible handlers, fixed redacted errors. **Planned:** state, handler scope, and error mapping (FANG-017–018). Rattle panics abort and cannot provide unwind-based recovery. |
 | Security policies | Gin trusted-proxy configuration and extensions; Echo and Tower HTTP provide CORS, body limits, request IDs, rate limits, and security headers; Chi exposes opt-in middleware. | **Implemented:** strict framing/Host validation, fixed bounds, and non-reflecting defaults. **Not implemented:** configurable limits/timeouts, trusted proxies, authentication/session policy, CORS, rate limiting, or compression. **Planned:** server settings (FANG-016), scoped policies (FANG-022), and relevant protocol gates (FANG-012, FANG-020–021). Authentication primitives, sessions, and compression remain separate feasibility decisions. |
 | Files, templates, and uploads | Gin/Echo render templates and handle uploads; Chi can mount `net/http.FileServer`; Axum examples use Tower file services and feature-gated multipart extraction. | **Not implemented:** static files, templates, downloads, or multipart. **Planned:** rooted static files and escaped template integration (FANG-024), then bounded multipart and upload cleanup (FANG-025). Verify filesystem and path semantics first. |
@@ -138,27 +138,27 @@ Every implementation task requires proof-enabled checks on GitHub-hosted `ubuntu
 
 ### Phase 6: Request and application foundations
 
-- [ ] **FANG-012: Read bounded Content-Length request bodies** — In progress
+- [x] **FANG-012: Read bounded Content-Length request bodies** — Complete; hosted checks passed
   - **Objective:** Let handlers inspect bounded request payloads without weakening framing or deadlines.
   - **Scope:** Accept one decimal `Content-Length` within a documented limit; read exactly that many bytes under the existing monotonic read budget; expose owned body bytes. Reject duplicates, lists, invalid lengths, `Transfer-Encoding`, `Expect`, and `Upgrade`; preserve close-after-one semantics.
   - **Dependencies:** FANG-009.
   - **Acceptance:** Hosted protocol and consumer tests cover absent/zero length, exact limit, over-limit, duplicate and malformed lengths, fragmented reads, premature EOF, bytes after the declared body, and deadline behavior. Fixed errors never reflect input.
 
-- [ ] **FANG-013: Add request metadata and response helpers** — In progress
+- [x] **FANG-013: Add request metadata and response helpers** — Complete; hosted checks passed
   - **Objective:** Provide safe access to common headers/query data and practical response metadata.
   - **Scope:** Preserve repeated request headers in wire order and provide case-insensitive lookup, raw query access, and on-demand byte-oriented query decoding capped at 32 pairs. Add validated response metadata capped at 32 lines and 8 KiB, restricted content type, local 302 redirects, cookies with fixed security attributes, and explicit 400/204 statuses. Reserve all framing fields and reject injection.
   - **Dependencies:** FANG-012.
   - **Acceptance:** Proof-enabled hosted protocol and consumer tests verify repeated/missing/empty headers, query parsing and malformed/control/limit boundaries, atomic metadata limits, header injection, reserved fields, cookie octets and duplicate names, redirect traversal/open-redirect rejection, and exact 1.0/1.1 GET/HEAD/204/302/error framing. Fixed 400/413/404/500 responses remain independent of application metadata. An executable consumer example exercises query-driven responses; docs state byte, count, API compatibility, and TLS limitations.
 
-- [ ] **FANG-014: Add dynamic routes, groups, and dispatch tests** — Planned
+- [ ] **FANG-014: Add dynamic routes, groups, and dispatch tests** — In progress; hosted verification pending
   - **Objective:** Support useful REST route structures with predictable behavior.
   - **Scope:** Named path parameters, wildcard routes, nested groups, group middleware composition, duplicate/conflict detection, deterministic precedence, method-not-allowed, and an `Allow` header. Keep the existing exact-route behavior compatible.
   - **Dependencies:** FANG-013.
   - **Acceptance:** Unit and external-consumer tests cover route precedence, prefix boundaries, malformed/duplicate captures, group order, conflicts, 404/405, and unchanged exact matching. Keep wire tests for observable status and headers.
 
-- [ ] **FANG-015: Add bounded JSON handling** — In progress; pending hosted verification
+- [x] **FANG-015: Add bounded JSON handling** — Complete; hosted checks passed
   - **Objective:** Support common JSON APIs with explicit size and failure behavior.
-  - **Scope:** Dependency-free [JSON validation and string helpers](docs/DESIGN.md#bounded-json-pending-hosted-verification) for UTF-8 documents up to 65,536 bytes and 32 container levels. Borrow validated request text, validate owned responses, and quote or decode string roots. No reflection or object binding. XML remains excluded: the pinned library has no XML codec and no compatible maintained alternative or consumer requirement has been established.
+  - **Scope:** Dependency-free [JSON validation and string helpers](docs/DESIGN.md#bounded-json-implemented-hosted-verification-passed) for UTF-8 documents up to 65,536 bytes and 32 container levels. Borrow validated request text, validate owned responses, and quote or decode string roots. No reflection or object binding. XML remains excluded: the pinned library has no XML codec and no compatible maintained alternative or consumer requirement has been established.
   - **Dependencies:** FANG-012, FANG-013.
   - **Acceptance:** Hosted consumer tests execute valid and malformed JSON requests, wrong content types, boundary sizes, serialization round trips, and redacted errors. Any dependency requires a pinned-source/toolchain/license review before adoption.
 
