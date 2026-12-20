@@ -4,11 +4,39 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from run import (binary_identity, calibrate_send_q, diagnostic_cases, listener_cases, listener_context, observe_client,
-                 observed, queue_row, tcp_snapshot, trace_overhead, unavailable)
+from run import (backlog_cases, binary_identity, calibrate_send_q, diagnostic_cases, listener_cases, listener_context,
+                 observe_client, observed, queue_row, tcp_snapshot, trace_overhead, unavailable, verify_backlog)
 
 
 class DiagnosticTests(unittest.TestCase):
+    def test_backlog_pairs_hold_load_fixed_and_reverse_order(self):
+        cases = list(backlog_cases())
+        self.assertEqual(len(cases), 16)
+        cells = set()
+        for a, b in zip(cases[::2], cases[1::2], strict=True):
+            self.assertEqual(a[:5], b[:5])
+            self.assertEqual(a[:4], ("fang", "json", 1024, "new-tcp"))
+            self.assertEqual([x[-1]["requested_backlog"] for x in (a, b)],
+                             [128, 4096] if a[4] == 1 else [4096, 128])
+            for key in ("requests", "stagger_ms", "trace", "sampling"):
+                self.assertEqual(a[-1][key], b[-1][key])
+            self.assertTrue(a[-1]["trace"] and a[-1]["sampling"])
+            cells.add((a[4], a[-1]["requests"], a[-1]["stagger_ms"]))
+        self.assertEqual(cells, {(r, n, s) for r in (1, 2) for n in (4096, 16384) for s in (0, 50)})
+
+    def test_backlog_requires_measured_distinct_limits(self):
+        listener = {"identity": observed({"send_q": 1024}), "sysctls": {"net/core/somaxconn": observed(1024)}}
+        verify_backlog(listener, 4096)
+        with self.assertRaisesRegex(ValueError, "differs"):
+            verify_backlog(listener, 128)
+        listener["sysctls"]["net/core/somaxconn"] = observed(128)
+        listener["identity"] = observed({"send_q": 128})
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            verify_backlog(listener, 4096)
+        listener["identity"] = unavailable("inode mismatch")
+        with self.assertRaisesRegex(ValueError, "inode mismatch"):
+            verify_backlog(listener, 128)
+
     def test_namespace_counters_match_names(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
