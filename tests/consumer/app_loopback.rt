@@ -104,7 +104,7 @@ fn health_pre(_: &Request, values: &mut RequestValues) -> Result<Option<Response
 
 fn health_handler(_: &Request, values: &mut RequestValues) -> Result<Response, ApplicationError> {
     assert_eq!(values.get::<Stage>().unwrap().0, 1);
-    Response::no_content()
+    Ok(Response::no_content())
 }
 
 fn health_post(_: &Request, values: &mut RequestValues, response: &mut Response) -> Result<(), ApplicationError> {
