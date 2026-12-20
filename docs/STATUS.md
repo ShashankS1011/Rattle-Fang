@@ -2,10 +2,10 @@
 
 ## Current state
 
-Fang is under development. Its first [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), and [loopback checks](../tests/exchange.rt) passed the pinned Linux workflow. Routing, middleware, and recoverable handler errors are in progress and await remote verification.
+Fang is under development. Its [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), [routing and middleware](../src/routing.rt), and loopback tests passed the pinned Linux workflow.
 
-- The exchange is verified but is not a supported application API.
-- There are no examples or getting-started guide.
+- The exchange, routing, and middleware are verified but are not supported or stable application APIs.
+- The [getting-started guide](GETTING_STARTED.md) covers a downstream health endpoint example. Its execution awaits hosted verification.
 - There is no installable Fang package.
 - There are no Fang releases.
 - Fang is not usable or deployable.
@@ -38,15 +38,15 @@ The override supplies Rattle to both the consumer and Fang; neither Fang nor Rat
 
 ### Consumer routing verification
 
-FANG-007 is in progress. A separate [consumer loopback test](../tests/consumer/routing.rt) registers ordered method-and-path routes, sends requests to `serve_one_with_routes`, and checks the response bytes. It covers handler data and responses, first-match precedence, unmatched routes, HEAD response framing, CONNECT rejection, invalid framing, and constructor limits. The consumer job explicitly selects the loopback target with proofs enabled:
+FANG-007 is complete. A separate [consumer loopback test](../tests/consumer/routing.rt) registers ordered method-and-path routes, sends requests to `serve_one_with_routes`, and checks the response bytes. It covers handler data and responses, first-match precedence, unmatched routes, HEAD response framing, CONNECT rejection, invalid framing, and constructor limits. The proof-enabled [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359664/job/156006136016) and [exchange job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359664/job/156006136243) passed; PR #8 merged as `aa62d5f20c7dc431edde0892a99bc438736e107e`.
 
 ```sh
 bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:routing_loopback_test
 ```
 
-Run this target from `tests/consumer` on the approved hosted runner. See [routing and handlers](DESIGN.md#routing-and-handlers-in-progress) for the in-progress contract. The blocking FANG-006 binary remains a build-only check.
+Run this target from `tests/consumer` on the approved hosted runner. See [routing and handlers](DESIGN.md#routing-and-handlers-implemented-api-not-stable) for the verified, non-stable contract. The blocking FANG-006 binary remains a build-only check.
 
-The same consumer target exercises the [middleware and error contract](DESIGN.md#middleware-and-error-handling-in-progress). It checks ordered short-circuiting, dispatch after all callbacks continue, and exact 500 response bytes for middleware and handler failures, including HEAD framing and omission of application labels and query data.
+FANG-008 is complete. The same consumer target exercises [middleware and error handling](DESIGN.md#middleware-and-error-handling-implemented-api-not-stable). It checks ordered short-circuiting, dispatch after all callbacks continue, and exact 500 response bytes for middleware and handler failures, including HEAD framing and omission of application labels and query data. The [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359664/job/156006136016) and [documentation job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359635/job/156006135772) passed.
 
 ## Rattle baseline
 
@@ -75,6 +75,7 @@ FANG-004 is complete. The selected upstream [`std::net` implementation](https://
 | Documentation validation | The repository contains the [documentation validation workflow](../.github/workflows/docs.yml), [Markdown checker](../scripts/check-docs.py), [path and fragment fixtures](../scripts/test-check-docs.py), and [contributor instructions](../CONTRIBUTING.md). Remote Linux CI passes these checks on pull requests and on `master`. |
 | HTTP runtime prerequisites | The pinned upstream TCP loopback test compiles with proof checks and passes in the baseline workflow. |
 | Separate Rattle consumer | The proof-enabled [consumer build](https://github.com/hvckfy/Rattle-Fang/actions/runs/50556081441/job/155995677141) links a program against the checkout-based Fang module and verifies the executable without running it. |
+| Routing and middleware | The proof-enabled [dependent consumer tests](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359664/job/156006136016) pass matched/unmatched routing, method/path behavior, middleware ordering, safe errors, and HEAD framing. |
 
 ## Planned
 
@@ -82,8 +83,9 @@ The [project plan](../PLAN.md) defines the sequence:
 
 - Complete: bounded HTTP exchange in Rattle (FANG-005).
 - Complete: checkout-based consumer verification (FANG-006).
-- In progress: method-and-path routing and handler responses (FANG-007).
-- In progress: middleware and recoverable request errors (FANG-008).
-- Planned: examples, a getting-started guide, and a reproducible release.
+- Complete: method-and-path routing and handler responses (FANG-007).
+- Complete: middleware and recoverable request errors (FANG-008).
+- In progress: verification of the example and getting-started guide (FANG-009).
+- Planned: a reproducible release.
 
 No framework item is available until it is implemented, documented, and verified by remote Linux CI.

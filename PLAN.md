@@ -80,25 +80,25 @@ Documentation checks do not verify the Rattle toolchain. Pass and merge the pinn
   - **Deliverables:** The [checkout-based dependency mechanism](docs/STATUS.md#checkout-based-consumer-verification) and a [separate consumer module](tests/consumer/MODULE.bazel) built by the [Linux workflow](.github/workflows/exchange.yml).
   - **Acceptance:** On GitHub-hosted `ubuntu-24.04`, the proof-enabled Bazel 9.3.1 consumer build links an executable against the Fang checkout and verifies its artifact. The [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50556081441/job/155995677141), [Rattle prerequisite run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50556081465), and [docs run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50556081498) passed for PR #7, merged as `48d0cbfcc4c04aeadc935632854a09a34fd8291a`.
 
-- [ ] **FANG-007: Route requests to registered handlers** — In progress
+- [x] **FANG-007: Route requests to registered handlers** — Done
   - **Objective:** Let Rattle applications respond to requests through registered handlers.
   - **Scope:** Method and path matching, handler access to request data, and response construction.
   - **Dependencies:** FANG-006.
-  - **Deliverables:** Ordered exact-match routes, a [handler contract](docs/DESIGN.md#routing-and-handlers-in-progress), and a [dependent application loopback test](tests/consumer/routing.rt).
-  - **Acceptance:** Remote Linux CI verifies that a dependent application dispatches matched requests, returns handler responses, and handles unmatched requests as documented.
+  - **Deliverables:** Ordered exact-match routes, a [handler contract](docs/DESIGN.md#routing-and-handlers-implemented-api-not-stable), and a [dependent application loopback test](tests/consumer/routing.rt).
+  - **Acceptance:** On GitHub-hosted `ubuntu-24.04`, the proof-enabled dependent consumer test verifies matched and unmatched dispatch, handler data and responses, ordering, HEAD framing, CONNECT rejection, invalid requests, and limits. The [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359664/job/156006136016), [exchange job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359664/job/156006136243), and [pinned prerequisite job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359646/job/156006136035) passed. PR #8 merged as `aa62d5f20c7dc431edde0892a99bc438736e107e`.
 
 ### Phase 4: Middleware and error handling
 
-- [ ] **FANG-008: Compose middleware and handle failures** — In progress
+- [x] **FANG-008: Compose middleware and handle failures** — Done
   - **Objective:** Compose shared request processing and give failures consistent, safe defaults.
   - **Scope:** Middleware composition and ordering, explicit error handling, and safe default client-facing errors.
   - **Dependencies:** FANG-007.
   - **Deliverables:** Middleware and error handling behavior, documented guarantees and defaults, and integration and regression tests.
-  - **Acceptance:** Remote Linux CI verifies middleware ordering and documented failure behavior, including omission of sensitive details from default client-facing responses.
+  - **Acceptance:** The proof-enabled [dependent consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359664/job/156006136016) verifies ordered short-circuiting, all-continue dispatch, middleware and handler failures, safe fixed 500 responses in both HTTP versions, sensitive-data omission, and HEAD framing. The [documentation job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359635/job/156006135772), exchange job, and pinned prerequisite job passed. PR #8 merged as `aa62d5f20c7dc431edde0892a99bc438736e107e`.
 
 ### Phase 5: Examples, guides, and release
 
-- [ ] **FANG-009: Verify the example and getting-started guide** — Planned
+- [ ] **FANG-009: Verify the example and getting-started guide** — In progress
   - **Objective:** Demonstrate the smallest usable Fang application workflow.
   - **Scope:** A realistic application and a short guide to verified behavior and its limitations.
   - **Dependencies:** FANG-008.
