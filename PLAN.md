@@ -98,14 +98,14 @@ Documentation checks do not verify the Rattle toolchain. Pass and merge the pinn
 
 ### Phase 5: Examples, guides, and release
 
-- [ ] **FANG-009: Verify the example and getting-started guide** — In progress
+- [x] **FANG-009: Verify the example and getting-started guide** — Done
   - **Objective:** Demonstrate the smallest usable Fang application workflow.
   - **Scope:** A realistic application and a short guide to verified behavior and its limitations.
   - **Dependencies:** FANG-008.
   - **Deliverables:** An executable example and an accurate getting-started guide.
-  - **Acceptance:** Remote Linux CI runs the application example and verifies the guide's executable examples. Review confirms the guide documents relevant limitations.
+  - **Acceptance:** On GitHub-hosted `ubuntu-24.04`, the proof-enabled consumer job executes `//:health_example_test`, which sends a loopback request through the checkout-based Fang module and asserts the exact response. The [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50560839371/job/156010804541), [exchange job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50560839371/job/156010804197), [pinned prerequisite job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50560839328/job/156010804047), and [documentation job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50560839352/job/156010804191) passed. PR #9 merged as `74ad31617bb0b3b3a7457cbf6b3067d1f316046a`.
 
-- [ ] **FANG-010: Produce a reproducible tagged release** — Planned
+- [ ] **FANG-010: Produce a reproducible tagged release** — In progress
   - **Objective:** Release the verified MVP through remote Linux CI alone.
   - **Scope:** Reproducible tagged release packaging and publication.
   - **Dependencies:** FANG-009, approved release access, and an owner-approved license for an open-source release.

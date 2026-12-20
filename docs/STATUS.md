@@ -2,10 +2,10 @@
 
 ## Current state
 
-Fang is under development. Its [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), [routing and middleware](../src/routing.rt), and loopback tests passed the pinned Linux workflow.
+Fang is under development. Its [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), [routing and middleware](../src/routing.rt), and consumer [health example](../tests/consumer/health_example.rt) passed the pinned Linux workflow.
 
 - The exchange, routing, and middleware are verified but are not supported or stable application APIs.
-- The [getting-started guide](GETTING_STARTED.md) covers a downstream health endpoint example. Its execution awaits hosted verification.
+- The [getting-started guide](GETTING_STARTED.md) covers the verified downstream health endpoint example. The example and API do not imply production suitability or API stability.
 - There is no installable Fang package.
 - There are no Fang releases.
 - Fang is not usable or deployable.
@@ -48,6 +48,10 @@ Run this target from `tests/consumer` on the approved hosted runner. See [routin
 
 FANG-008 is complete. The same consumer target exercises [middleware and error handling](DESIGN.md#middleware-and-error-handling-implemented-api-not-stable). It checks ordered short-circuiting, dispatch after all callbacks continue, and exact 500 response bytes for middleware and handler failures, including HEAD framing and omission of application labels and query data. The [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359664/job/156006136016) and [documentation job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359635/job/156006135772) passed.
 
+### Example verification
+
+FANG-009 is complete. The [getting-started example](../tests/consumer/health_example.rt) runs as `//:health_example_test` from `tests/consumer`, binds only IPv4 loopback, and asserts the complete response from one routed request. The [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50560839371/job/156010804541) passed this execution alongside the routing and middleware checks. The [getting-started guide](GETTING_STARTED.md) documents the exact command and the blocking, one-connection behavior.
+
 ## Rattle baseline
 
 The [pinned upstream README](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md) lists x86-64 Linux, AVX2, 16 GiB of RAM, about 10 GB of disk, network access, GCC, and Bazelisk as prerequisites for getting started. The 32 GiB requirement and the four-to-six-hour estimate on 12 cores describe building the compiler from source, not running the prebuilt compiler. The baseline compile and run have passed on standard GitHub-hosted `ubuntu-24.04`.
@@ -76,6 +80,7 @@ FANG-004 is complete. The selected upstream [`std::net` implementation](https://
 | HTTP runtime prerequisites | The pinned upstream TCP loopback test compiles with proof checks and passes in the baseline workflow. |
 | Separate Rattle consumer | The proof-enabled [consumer build](https://github.com/hvckfy/Rattle-Fang/actions/runs/50556081441/job/155995677141) links a program against the checkout-based Fang module and verifies the executable without running it. |
 | Routing and middleware | The proof-enabled [dependent consumer tests](https://github.com/hvckfy/Rattle-Fang/actions/runs/50559359664/job/156006136016) pass matched/unmatched routing, method/path behavior, middleware ordering, safe errors, and HEAD framing. |
+| Getting-started example | The [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50560839371/job/156010804541) executes the health endpoint example and verifies exact HTTP response bytes. |
 
 ## Planned
 
@@ -85,7 +90,7 @@ The [project plan](../PLAN.md) defines the sequence:
 - Complete: checkout-based consumer verification (FANG-006).
 - Complete: method-and-path routing and handler responses (FANG-007).
 - Complete: middleware and recoverable request errors (FANG-008).
-- In progress: verification of the example and getting-started guide (FANG-009).
-- Planned: a reproducible release.
+- Complete: executable example and getting-started guide (FANG-009).
+- In progress: a reproducible source-only `v0.1.0` release under the owner-approved Apache-2.0 license (FANG-010).
 
 No framework item is available until it is implemented, documented, and verified by remote Linux CI.
