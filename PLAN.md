@@ -191,11 +191,11 @@ Every implementation task requires proof-enabled checks on GitHub-hosted `ubuntu
 
 ### Phase 8: HTTP/1.1 and response delivery
 
-- [ ] **FANG-020: Support persistent HTTP/1 connections** — In progress
+- [x] **FANG-020: Support persistent HTTP/1 connections** — Done; hosted checks passed
   - **Objective:** Reuse connections safely after request framing is complete.
   - **Scope:** HTTP/1.0/1.1 keep-alive semantics, per-request deadlines, bounded requests per connection, idle timeout, and no ambiguous pipelining unless explicitly supported.
   - **Dependencies:** FANG-012, FANG-016, FANG-019.
-  - **Acceptance:** Two-or-more sequential requests on one socket produce exact separate responses; client close, idle expiry, malformed second request, request cap, and handler errors close predictably. Prove no body or pipelined bytes are misframed.
+  - **Acceptance:** Proof-enabled hosted tests verify sequential requests and bounded in-order pipelining, HTTP/1.0 and HTTP/1.1 persistence, request framing, late-write termination, deadlines, request caps, client close, idle expiry, malformed follow-up requests, and handler errors. The [exchange job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50623716527/job/156206881372), [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50623716527/job/156206881636), [Rattle prerequisite job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50623716520/job/156206881426), [docs job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50623716498/job/156206881521), [package job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50623716491/job/156206881258), and [archive reproduction job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50623716491/job/156206939872) passed on PR #23 at `22d6e2d6477b5331168b92c9d0c5d6d117db5e31`, merged as `78786a87a20095ba1fb1859804b92f9be782e9c1`.
 
 - [ ] **FANG-021: Decode bounded chunked request bodies** — Planned
   - **Objective:** Support valid HTTP/1.1 chunked bodies without request-smuggling ambiguity.
