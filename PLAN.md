@@ -146,9 +146,9 @@ Every implementation task requires proof-enabled checks on GitHub-hosted `ubuntu
 
 - [ ] **FANG-013: Add request metadata and response helpers** — In progress
   - **Objective:** Provide safe access to common headers/query data and practical response metadata.
-  - **Scope:** Case-insensitive request-header access, raw query and bounded query decoding, validated response headers/statuses, content type, redirect, and cookie helpers. Reject header injection and ambiguous values.
+  - **Scope:** Preserve repeated request headers in wire order and provide case-insensitive lookup, raw query access, and on-demand byte-oriented query decoding capped at 32 pairs. Add validated response metadata capped at 32 lines and 8 KiB, restricted content type, local 302 redirects, cookies with fixed security attributes, and explicit 400/204 statuses. Reserve all framing fields and reject injection.
   - **Dependencies:** FANG-012.
-  - **Acceptance:** Consumer tests verify repeated/missing headers, percent-decoding boundaries, safe header serialization, redirects/cookies, method/version status behavior, and fixed errors; examples demonstrate a query-driven response.
+  - **Acceptance:** Proof-enabled hosted protocol and consumer tests verify repeated/missing/empty headers, query parsing and malformed/control/limit boundaries, atomic metadata limits, header injection, reserved fields, cookie octets and duplicate names, redirect traversal/open-redirect rejection, and exact 1.0/1.1 GET/HEAD/204/302/error framing. Fixed 400/413/404/500 responses remain independent of application metadata. An executable consumer example exercises query-driven responses; docs state byte, count, API compatibility, and TLS limitations.
 
 - [ ] **FANG-014: Add dynamic routes, groups, and dispatch tests** — Planned
   - **Objective:** Support useful REST route structures with predictable behavior.

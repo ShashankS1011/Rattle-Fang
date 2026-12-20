@@ -45,6 +45,8 @@ fn inspect_body(request: &Request) -> Result<Response, RequestError> {
 }
 
 fn fail_handler(_: &Request) -> Result<Response, RequestError> {
+    let mut discarded = Response::new(Status::BadRequest, Vec::new()).unwrap();
+    discarded.add_header(b"X-Private", b"never on wire")?;
     Err("private-handler-label")
 }
 
@@ -191,7 +193,71 @@ fn body_uses_remaining_head_budget() -> io::Result<()> {
     })
 }
 
+fn metadata(request: &Request) -> Result<Response, RequestError> {
+    let values = request.header_values(b"x-name");
+    assert_eq!(values.len(), 3);
+    assert_eq!(values[0], b"a, b");
+    assert!(values[1].is_empty());
+    assert_eq!(values[2], b"c\td");
+    assert!(request.header_values(b"X-OTHER").is_empty());
+    assert!(request.header_values(b"X-name:").is_empty());
+    assert_eq!(request.raw_query().unwrap(), b"a=b%26c");
+    let pairs = request.query_pairs()?;
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].0.as_slice(), b"a");
+    assert_eq!(pairs[0].1.as_slice(), b"b&c");
+    let mut response = if request.path() == b"/redirect" {
+        Response::redirect(b"/local/?next=%2B").unwrap()
+    } else if request.path() == b"/empty" {
+        Response::new(Status::NoContent, Vec::new()).unwrap()
+    } else {
+        Response::new(Status::BadRequest, b"bad".to_vec()).unwrap()
+    };
+    response.content_type(b"text/plain")?;
+    response.set_cookie(b"id", b"token")?;
+    response.add_header(b"X-List", b"A,B")?;
+    Ok(response)
+}
+
+fn check_metadata() -> io::Result<()> {
+    let versions: &[&[u8]] = &[b"HTTP/1.0", b"HTTP/1.1"];
+    let methods: &[&[u8]] = &[b"GET", b"HEAD"];
+    let paths: &[&[u8]] = &[b"/redirect", b"/empty", b"/bad"];
+    for &version in versions {
+        for &method in methods {
+            for &path in paths {
+                let routes = [Route::new(method, path, metadata).unwrap()];
+                let mut wire = method.to_vec();
+                wire.push(b' ');
+                wire.extend_from_slice(path);
+                wire.extend_from_slice(b"?a=b%26c ");
+                wire.extend_from_slice(version);
+                wire.extend_from_slice(b"\r\nHost:test\r\nX-Name: \ta, b\t\r\nx-nAmE:\t \r\nX-NAME:c\td\r\n\r\n");
+                let mut expected = version.to_vec();
+                if path == b"/redirect" {
+                    expected.extend_from_slice(b" 302 Found\r\nConnection: close\r\nLocation: /local/?next=%2B\r\n");
+                } else if path == b"/empty" {
+                    expected.extend_from_slice(b" 204 No Content\r\nConnection: close\r\n");
+                } else {
+                    expected.extend_from_slice(b" 400 Bad Request\r\nConnection: close\r\n");
+                }
+                expected.extend_from_slice(b"Content-Type: text/plain\r\nSet-Cookie: id=token; Path=/; Secure; HttpOnly; SameSite=Lax\r\nX-List: A,B\r\n");
+                if path == b"/empty" || method == b"HEAD" {
+                    expected.extend_from_slice(b"\r\n");
+                } else if path == b"/redirect" {
+                    expected.extend_from_slice(b"Content-Length: 0\r\n\r\n");
+                } else {
+                    expected.extend_from_slice(b"Content-Length: 3\r\n\r\nbad");
+                }
+                check(&routes, &wire, &expected)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
+    check_metadata()?;
     check_middleware()?;
     check_bodies()?;
     fragmented_body()?;

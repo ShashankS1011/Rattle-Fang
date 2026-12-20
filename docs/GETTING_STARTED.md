@@ -1,6 +1,6 @@
 # Run a one-shot health endpoint
 
-The [health example](../tests/consumer/health_example.rt) registers one exact method-and-path route, `GET /healthz`. Its handler returns `200 OK` with the six-byte body `ready\n`. The routing API and example execution passed hosted verification; the API is not stable.
+The [health example](../tests/consumer/health_example.rt) registers one exact method-and-path route, `GET /healthz`. Its handler decodes the single `format=plain` query pair and returns `200 OK`, `Content-Type: text/plain`, and the six-byte body `ready\n`. It maps a decoded control byte to a fixed application `400 Bad Request`. The request metadata and response helpers are part of FANG-013 and remain subject to hosted verification; the API is not stable.
 
 ## Run the consumer test
 
@@ -10,8 +10,14 @@ Use the [consumer CI job](../.github/workflows/exchange.yml) on GitHub-hosted `u
 bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:health_example_test
 ```
 
-The test queues a bodyless HTTP/1.1 request on an ephemeral IPv4 loopback port and closes the client's write half. It calls `serve_one_with_routes` once, reads to EOF, and compares every response byte, including `Connection: close`, `Content-Length: 6`, and the body's final newline. Success means the program exits zero; it does not print the response.
+The test queues `GET /healthz?format=plain` as a bodyless HTTP/1.1 request on an ephemeral IPv4 loopback port and closes the client's write half. It calls `serve_one_with_routes` once, reads to EOF, and compares every response byte, including the content type, `Connection: close`, `Content-Length: 6`, and the body's final newline. Success means the program exits zero; it does not print the response.
 
 The health request needs no `Content-Length`; its handler receives an empty `Request::body()` slice. A client sending a body must declare its byte length (at most 65,536) in a single `Content-Length` field. The handler runs only after all declared bytes arrive.
 
 The listener blocks in `accept` if no client connects. Each call handles one connection, not a stream of requests. The example has no concurrency or graceful shutdown and is not a production server. See the [design](DESIGN.md) for request limits, middleware ordering, and error responses.
+
+## Read and write metadata
+
+In a handler, use `request.header_values(name)` for borrowed, trimmed values in wire order. An empty result means no match; a present empty value is a single empty slice. `request.raw_query()` distinguishes a missing query from an empty one. Use `request.query_pairs()` for up to 32 decoded byte pairs, including duplicates. A decoding error is not automatically a 400: choose `Status::BadRequest` to send an application response, or propagate the error for Fang's fixed 500.
+
+Use `add_header` for an opaque printable ASCII field, `content_type` for one media type, and `set_cookie` for a cookie with fixed security attributes. Together these helpers allow 32 lines and 8 KiB of serialized metadata. Fang does not infer a content type or provide TLS. `Response::redirect` accepts a validated local location and returns an empty 302. A 204 requires an empty body; both 204 and `HEAD` omit the body and `Content-Length` but retain metadata. See [response metadata](DESIGN.md#response-metadata) for the accepted syntax and limits. The API is unstable: new `Status` variants can break exhaustive matches.

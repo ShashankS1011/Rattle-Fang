@@ -5,8 +5,18 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::time::Duration;
 
-fn health(_: &Request) -> Result<Response, RequestError> {
-    Ok(Response::new(Status::Ok, b"ready\n".to_vec()).unwrap())
+fn health(request: &Request) -> Result<Response, RequestError> {
+    let pairs = match request.query_pairs() {
+        Ok(pairs) => pairs,
+        Err(_) => return Ok(Response::new(Status::BadRequest, b"Bad Request\n".to_vec()).unwrap()),
+    };
+    if pairs.len() != 1 || pairs[0].0.as_slice() != b"format" || pairs[0].1.as_slice() != b"plain" {
+        return Ok(Response::new(Status::BadRequest, b"Bad Request\n".to_vec()).unwrap());
+    }
+
+    let mut response = Response::new(Status::Ok, b"ready\n".to_vec()).unwrap();
+    response.content_type(b"text/plain")?;
+    Ok(response)
 }
 
 fn main() -> io::Result<()> {
@@ -19,13 +29,24 @@ fn main() -> io::Result<()> {
     let mut client = TcpStream::connect_timeout(&address, timeout)?;
     client.set_write_timeout(Some(timeout))?;
     client.set_read_timeout(Some(timeout))?;
-    client.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
+    client.write_all(b"GET /healthz?format=plain HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
     client.shutdown(Shutdown::Write)?;
 
     fang::serve_one_with_routes(&listener, &routes)?;
     let mut response = Vec::new();
     client.read_to_end(&mut response)?;
-    let expected: &[u8] = b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 6\r\n\r\nready\n";
+    let expected: &[u8] = b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: 6\r\n\r\nready\n";
     assert_eq!(response.as_slice(), expected);
+
+    let mut invalid = TcpStream::connect_timeout(&address, timeout)?;
+    invalid.set_write_timeout(Some(timeout))?;
+    invalid.set_read_timeout(Some(timeout))?;
+    invalid.write_all(b"GET /healthz?format=%00 HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
+    invalid.shutdown(Shutdown::Write)?;
+    fang::serve_one_with_routes(&listener, &routes)?;
+    response.clear();
+    invalid.read_to_end(&mut response)?;
+    assert_eq!(response.as_slice(),
+        b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n");
     Ok(())
 }

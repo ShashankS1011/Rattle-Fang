@@ -93,7 +93,8 @@ The [project plan](../PLAN.md) defines the sequence:
 - Complete: executable example and getting-started guide (FANG-009).
 - In progress, publication blocked: a reproducible source-only `v0.1.0` release under the owner-approved Apache-2.0 license (FANG-010); the exact external prerequisite is an effective rule that restricts tag creation and prevents updates/deletion, including bypasses.
 - In progress: bounded fixed-length request bodies (FANG-012).
-- Planned: response/request metadata and helpers, dynamic routes/groups, and bounded JSON handling (FANG-013–015).
+- In progress: request metadata and safe response helpers (FANG-013).
+- Planned: dynamic routes/groups and bounded JSON handling (FANG-014–015).
 - Planned: a continuous standalone server and bounded concurrent lifecycle (FANG-016, FANG-019).
 - Planned: scoped state/middleware and explicit security policies (FANG-017–018, FANG-022).
 - Planned: persistent HTTP/1, chunked bodies, streaming/SSE, files/uploads, transport evaluation, and performance baselines (FANG-020–027).

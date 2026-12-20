@@ -1,20 +1,29 @@
+use crate::RequestError;
+
 pub(super) const LINE_LIMIT: usize = 2048;
 const HEAD_LIMIT: usize = 8192;
 const HEADER_LIMIT: usize = 32;
 const BODY_LIMIT: usize = 65536;
+const PAIR_LIMIT: usize = 32;
+const METADATA_LINES: usize = 32;
+const METADATA_BYTES: usize = 8192;
+const INVALID_QUERY: RequestError = "invalid query";
+const INVALID_METADATA: RequestError = "invalid response metadata";
+const NO_CONTENT: &[u8] = b"204 No Content";
 
 /// Read-only request data borrowed by middleware and route handlers.
 pub struct Request {
     method: Vec<u8>,
     target: Vec<u8>,
     path_end: usize,
+    headers: Vec<(Vec<u8>, Vec<u8>)>,
     pub(super) body: Vec<u8>,
 }
 
 impl Request {
     fn from_line(method: &[u8], target: &[u8]) -> Self {
         let path_end = target.iter().position(|b| *b == b'?').unwrap_or(target.len());
-        Self { method: method.to_vec(), target: target.to_vec(), path_end, body: Vec::new() }
+        Self { method: method.to_vec(), target: target.to_vec(), path_end, headers: Vec::new(), body: Vec::new() }
     }
 
     /// Return the original validated method token.
@@ -28,6 +37,69 @@ impl Request {
 
     /// Borrow the exact declared body bytes; absent or zero length yields an empty slice.
     pub fn body(&self) -> &[u8] { &self.body }
+
+    /// Borrow each matching field in wire order, without splitting comma lists.
+    pub fn header_values<'a>(&'a self, name: &[u8]) -> Vec<&'a [u8]> {
+        let mut values = Vec::new();
+        for (field, value) in &self.headers {
+            if field.eq_ignore_ascii_case(name) { values.push(value.as_slice()); }
+        }
+        values
+    }
+
+    /// Borrow the query after the first `?`, including an explicitly empty query.
+    pub fn raw_query(&self) -> Option<&[u8]> {
+        if self.path_end == self.target.len() { None } else { Some(&self.target[self.path_end + 1..]) }
+    }
+
+    /// Decode ordered form-style pairs without changing the routing target.
+    pub fn query_pairs(&self) -> Result<Vec<(Vec<u8>, Vec<u8>)>, RequestError> {
+        let mut pairs = Vec::new();
+        if let Some(raw) = self.raw_query() {
+            for segment in raw.split(|b| *b == b'&') {
+                if segment.is_empty() { continue; }
+                let end = segment.iter().position(|b| *b == b'=').unwrap_or(segment.len());
+                if end == 0 || pairs.len() == PAIR_LIMIT { return Err(INVALID_QUERY); }
+                let start = if end == segment.len() { end } else { end + 1 };
+                pairs.push((decode(&segment[..end])?, decode(&segment[start..])?));
+            }
+        }
+        Ok(pairs)
+    }
+}
+
+fn hex(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
+fn escaped(raw: &[u8]) -> Option<u8> {
+    if raw.len() < 3 { return None; }
+    Some(hex(raw[1])? * 16 + hex(raw[2])?)
+}
+
+fn decode(raw: &[u8]) -> Result<Vec<u8>, RequestError> {
+    let mut decoded = Vec::new();
+    let mut i = 0;
+    while i < raw.len() {
+        let byte = match raw[i] {
+            b'%' => {
+                let b = escaped(&raw[i..]).ok_or(INVALID_QUERY)?;
+                i += 2;
+                b
+            }
+            b'+' => b' ',
+            b => b,
+        };
+        if byte < 32 || byte == 127 { return Err(INVALID_QUERY); }
+        decoded.push(byte);
+        i += 1;
+    }
+    Ok(decoded)
 }
 
 /// A response status supported by the initial routed exchange.
@@ -36,20 +108,138 @@ pub enum Status {
     Ok,
     /// Send `404 Not Found`.
     NotFound,
+    /// Send `400 Bad Request`.
+    BadRequest,
+    /// Send `204 No Content` without a payload or content length.
+    NoContent,
 }
 
 /// An owned response with a body bounded by the exchange limit.
 pub struct Response {
-    pub(super) status: Status,
-    pub(super) body: Vec<u8>,
+    reason: &'static [u8],
+    body: Vec<u8>,
+    headers: Vec<(Vec<u8>, Vec<u8>)>,
+    header_bytes: usize,
 }
 
 impl Response {
-    /// Create a response, returning `None` when the body exceeds 64 KiB.
+    /// Reject bodies above 64 KiB and nonempty bodies for `NoContent`.
     pub fn new(status: Status, body: Vec<u8>) -> Option<Self> {
         if body.len() > BODY_LIMIT { return None; }
-        Some(Self { status, body })
+        let reason: &[u8] = match status {
+            Status::Ok => b"200 OK",
+            Status::NotFound => b"404 Not Found",
+            Status::BadRequest => b"400 Bad Request",
+            Status::NoContent => {
+                if !body.is_empty() { return None; }
+                NO_CONTENT
+            }
+        };
+        Some(Self::empty_headers(reason, body))
     }
+
+    fn empty_headers(reason: &'static [u8], body: Vec<u8>) -> Self {
+        Self { reason, body, headers: Vec::new(), header_bytes: 0 }
+    }
+
+    // Account for ": " and CRLF before copying any part of the field.
+    fn fits(&self, name: &[u8], parts: &[&[u8]]) -> bool {
+        let mut left = METADATA_BYTES - self.header_bytes;
+        if self.headers.len() == METADATA_LINES || left < 4 || name.len() > left - 4 { return false; }
+        left -= 4 + name.len();
+        for part in parts {
+            if part.len() > left { return false; }
+            left -= part.len();
+        }
+        true
+    }
+
+    fn insert(&mut self, name: &[u8], value: Vec<u8>) {
+        self.header_bytes += 4 + name.len() + value.len();
+        self.headers.push((name.to_vec(), value));
+    }
+
+    fn contains(&self, name: &[u8]) -> bool {
+        self.headers.iter().any(|(field, _)| field.eq_ignore_ascii_case(name))
+    }
+
+    /// Add one opaque, printable ASCII field. Framing and helper fields are reserved.
+    pub fn add_header(&mut self, name: &[u8], value: &[u8]) -> Result<(), RequestError> {
+        let reserved: &[&[u8]] = &[b"Content-Type", b"Location", b"Set-Cookie", b"Connection",
+            b"Content-Length", b"Transfer-Encoding", b"Trailer", b"Upgrade", b"TE", b"Keep-Alive", b"Proxy-Connection"];
+        if !self.fits(name, &[value]) || !method_token(name)
+            || reserved.iter().any(|field| name.eq_ignore_ascii_case(*field)) || self.contains(name)
+            || value.starts_with(b" ") || value.ends_with(b" ")
+            || !value.iter().all(|b| *b >= 32 && *b <= 126) { return Err(INVALID_METADATA); }
+        self.insert(name, value.to_vec());
+        Ok(())
+    }
+
+    /// Add one media type with an optional literal `; charset=utf-8` suffix.
+    pub fn content_type(&mut self, value: &[u8]) -> Result<(), RequestError> {
+        let name = b"Content-Type";
+        if !self.fits(name, &[value]) || self.contains(name) { return Err(INVALID_METADATA); }
+        let suffix = b"; charset=utf-8";
+        let media = if value.ends_with(suffix) { &value[..value.len() - suffix.len()] } else { value };
+        let slash = media.iter().position(|b| *b == b'/').ok_or(INVALID_METADATA)?;
+        if !media_token(&media[..slash]) || !media_token(&media[slash + 1..]) { return Err(INVALID_METADATA); }
+        self.insert(name, value.to_vec());
+        Ok(())
+    }
+
+    /// Create an empty 302 with a validated local Location.
+    pub fn redirect(location: &[u8]) -> Option<Self> {
+        let mut response = Self::empty_headers(b"302 Found", Vec::new());
+        if !response.fits(b"Location", &[location]) || !local_location(location) { return None; }
+        response.insert(b"Location", location.to_vec());
+        Some(response)
+    }
+
+    /// Add an unquoted cookie with fixed path and security attributes.
+    pub fn set_cookie(&mut self, name: &[u8], value: &[u8]) -> Result<(), RequestError> {
+        let suffix = b"; Path=/; Secure; HttpOnly; SameSite=Lax";
+        if !self.fits(b"Set-Cookie", &[name, b"=", value, suffix]) || !method_token(name)
+            || !value.iter().all(|b| *b >= 33 && *b <= 126 && !b"\",;\\".contains(b)) {
+            return Err(INVALID_METADATA);
+        }
+        for (field, cookie) in &self.headers {
+            if field.as_slice() == b"Set-Cookie" && cookie.starts_with(name)
+                && cookie.len() > name.len() && cookie[name.len()] == b'=' { return Err(INVALID_METADATA); }
+        }
+        let mut cookie = name.to_vec();
+        cookie.push(b'=');
+        cookie.extend_from_slice(value);
+        cookie.extend_from_slice(suffix);
+        self.insert(b"Set-Cookie", cookie);
+        Ok(())
+    }
+}
+
+fn media_token(raw: &[u8]) -> bool {
+    !raw.is_empty() && raw.len() <= 127 && raw[0].is_ascii_alphanumeric()
+        && raw.iter().all(|b| b.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(b))
+}
+
+fn local_location(raw: &[u8]) -> bool {
+    if !target(raw) || raw.starts_with(b"//") { return false; }
+    let end = raw.iter().position(|b| *b == b'?').unwrap_or(raw.len());
+    let path = &raw[..end];
+    let mut start = 1;
+    while start < path.len() {
+        let tail = &path[start..];
+        let n = tail.iter().position(|b| *b == b'/').unwrap_or(tail.len());
+        let part = &tail[..n];
+        if part.is_empty() || part == b"." || part == b".."
+            || !part.iter().all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(b)) { return false; }
+        start += n + 1;
+    }
+    for i in end..raw.len() {
+        if raw[i] == b'%' {
+            let Some(b) = escaped(&raw[i..]) else { return false };
+            if b < 32 || b == 127 { return false; }
+        }
+    }
+    true
 }
 
 #[derive(Clone, Copy)]
@@ -185,7 +375,7 @@ fn valid_host(value: &[u8]) -> bool {
 }
 
 impl Fields {
-    fn accept(&mut self, line: &[u8]) -> bool {
+    fn accept(&mut self, line: &[u8], headers: &mut Vec<(Vec<u8>, Vec<u8>)>) -> bool {
         let Some(colon) = line.iter().position(|b| *b == b':') else { return false };
         let name = &line[..colon];
         let value = &line[colon + 1..];
@@ -211,6 +401,7 @@ impl Fields {
             || name.eq_ignore_ascii_case(b"upgrade") {
             return false;
         }
+        headers.push((name.to_vec(), trim_ows(value).to_vec()));
         true
     }
 }
@@ -225,7 +416,6 @@ pub(super) enum Progress {
 pub(super) struct Head {
     line: Vec<u8>,
     bytes: usize,
-    count: usize,
     request: Option<(Version, Request)>,
     routed: bool,
     fields: Fields,
@@ -233,7 +423,7 @@ pub(super) struct Head {
 
 impl Head {
     pub(super) fn new(routed: bool) -> Self {
-        Self { line: Vec::new(), bytes: 0, count: 0, request: None, routed, fields: Fields::default() }
+        Self { line: Vec::new(), bytes: 0, request: None, routed, fields: Fields::default() }
     }
 
     fn reject(&self) -> Progress {
@@ -264,9 +454,10 @@ impl Head {
             request.body.resize(length, 0);
             return Progress::Complete(version, request);
         }
-        if self.request.is_some() {
-            self.count += 1;
-            if self.count > HEADER_LIMIT || !self.fields.accept(&self.line) { return self.reject(); }
+        if let Some((_, request)) = self.request.as_mut() {
+            if request.headers.len() == HEADER_LIMIT || !self.fields.accept(&self.line, &mut request.headers) {
+                return Progress::Reject(request.method() == b"HEAD");
+            }
         } else if let Some(request) = request_line(&self.line) {
             if !self.routed && request.1.method() != b"GET" {
                 return Progress::Reject(request.1.method() == b"HEAD");
@@ -280,51 +471,50 @@ impl Head {
     }
 }
 
-fn serialize(status: &[u8], body: &[u8], is_head: bool) -> Option<Vec<u8>> {
+fn serialize(version: Version, reason: &[u8], headers: &[(Vec<u8>, Vec<u8>)], body: &[u8], is_head: bool) -> Option<Vec<u8>> {
     if body.len() > BODY_LIMIT { return None; }
-    let mut wire = status.to_vec();
+    let prefix = match version { Version::V10 => b"HTTP/1.0 ", Version::V11 => b"HTTP/1.1 " };
+    let mut wire = prefix.to_vec();
+    wire.extend_from_slice(reason);
     wire.extend_from_slice(b"\r\nConnection: close\r\n");
-    if !is_head {
+    for (name, value) in headers {
+        wire.extend_from_slice(name);
+        wire.extend_from_slice(b": ");
+        wire.extend_from_slice(value);
+        wire.extend_from_slice(b"\r\n");
+    }
+    let payload = !is_head && reason != NO_CONTENT;
+    if payload {
         wire.extend_from_slice(b"Content-Length: ");
         wire.extend_from_slice(body.len().to_string().as_bytes());
         wire.extend_from_slice(b"\r\n");
     }
     wire.extend_from_slice(b"\r\n");
-    if !is_head { wire.extend_from_slice(body); }
+    if payload { wire.extend_from_slice(body); }
     Some(wire)
 }
 
-pub(super) fn handler_response(version: Version, status: Status, body: &[u8], method: &[u8]) -> Option<Vec<u8>> {
-    let line: &[u8] = match (version, status) {
-        (Version::V10, Status::Ok) => b"HTTP/1.0 200 OK",
-        (Version::V11, Status::Ok) => b"HTTP/1.1 200 OK",
-        (Version::V10, Status::NotFound) => b"HTTP/1.0 404 Not Found",
-        (Version::V11, Status::NotFound) => b"HTTP/1.1 404 Not Found",
-    };
-    serialize(line, body, method == b"HEAD")
+pub(super) fn handler_response(version: Version, response: &Response, method: &[u8]) -> Option<Vec<u8>> {
+    serialize(version, response.reason, &response.headers, &response.body, method == b"HEAD")
 }
 
 pub(super) fn response(version: Option<Version>) -> Option<Vec<u8>> {
     match version {
-        Some(version) => handler_response(version, Status::Ok, b"OK\n", b"GET"),
+        Some(version) => serialize(version, b"200 OK", &[], b"OK\n", false),
         None => bad_request(false),
     }
 }
 
 pub(super) fn bad_request(is_head: bool) -> Option<Vec<u8>> {
-    serialize(b"HTTP/1.0 400 Bad Request", b"Bad Request\n", is_head)
+    serialize(Version::V10, b"400 Bad Request", &[], b"Bad Request\n", is_head)
 }
 
 pub(super) fn too_large(is_head: bool) -> Option<Vec<u8>> {
-    serialize(b"HTTP/1.0 413 Content Too Large", b"Content Too Large\n", is_head)
+    serialize(Version::V10, b"413 Content Too Large", &[], b"Content Too Large\n", is_head)
 }
 
 pub(super) fn internal_error(version: Version, is_head: bool) -> Option<Vec<u8>> {
-    let line: &[u8] = match version {
-        Version::V10 => b"HTTP/1.0 500 Internal Server Error",
-        Version::V11 => b"HTTP/1.1 500 Internal Server Error",
-    };
-    serialize(line, b"Internal Server Error\n", is_head)
+    serialize(version, b"500 Internal Server Error", &[], b"Internal Server Error\n", is_head)
 }
 
 #[cfg(test)]
@@ -403,7 +593,7 @@ fn field_value_bytes() {
     for byte in 0u8..=255 {
         let mut fields = Fields::default();
         let line = [b'X', b':', b'a', byte, b'z'];
-        assert_eq!(fields.accept(&line), byte == 9 || (byte >= 32 && byte < 127));
+        assert_eq!(fields.accept(&line, &mut Vec::new()), byte == 9 || (byte >= 32 && byte < 127));
     }
     assert!(matches!(parse(b"GET / HTTP/1.1\r\nHost: \texample.test\t \r\nContent-Length: \t00 \t\r\n\r\n"),
         Progress::Complete(Version::V11, _)));
@@ -466,9 +656,140 @@ fn fixed_response_bytes() {
 #[test]
 fn response_length_boundary() {
     let body = vec![b'x'; BODY_LIMIT];
-    let wire = serialize(b"HTTP/1.0 200 OK", &body, false).unwrap();
+    let wire = serialize(Version::V10, b"200 OK", &[], &body, false).unwrap();
     let prefix = b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Length: 65536\r\n\r\n";
     assert!(wire.starts_with(prefix));
     assert_eq!(&wire[prefix.len()..], body.as_slice());
-    assert!(serialize(b"HTTP/1.0 200 OK", &vec![0; BODY_LIMIT + 1], false).is_none());
+    assert!(serialize(Version::V10, b"200 OK", &[], &vec![0; BODY_LIMIT + 1], false).is_none());
+}
+
+#[test]
+fn query_decoding_is_ordered_and_byte_oriented() {
+    let plain = Request::from_line(b"GET", b"/path");
+    assert!(plain.raw_query().is_none());
+    assert!(plain.query_pairs().unwrap().is_empty());
+    let empty = Request::from_line(b"GET", b"/path?");
+    assert!(empty.raw_query().unwrap().is_empty());
+    assert!(empty.query_pairs().unwrap().is_empty());
+    let r = Request::from_line(b"GET", b"/?&&a%26%3D=+%2B%2520%ff&a%26%3D=x=y?&bare&empty=&");
+    assert_eq!(r.raw_query().unwrap(), b"&&a%26%3D=+%2B%2520%ff&a%26%3D=x=y?&bare&empty=&");
+    let pairs = r.query_pairs().unwrap();
+    assert_eq!(pairs.len(), 4);
+    assert_eq!(pairs[0].0.as_slice(), b"a&=");
+    assert_eq!(pairs[0].1.as_slice(), b" +%20\xff");
+    assert_eq!(pairs[1].0.as_slice(), b"a&=");
+    assert_eq!(pairs[1].1.as_slice(), b"x=y?");
+    assert_eq!(pairs[2].0.as_slice(), b"bare");
+    assert!(pairs[2].1.is_empty());
+    assert_eq!(pairs[3].0.as_slice(), b"empty");
+    assert!(pairs[3].1.is_empty());
+    let invalid: &[&[u8]] = &[b"/?first&=x", b"/?a=%", b"/?%1", b"/?a=%zf", b"/?%00",
+        b"/?x=%1f", b"/?x=%7F"];
+    for &raw in invalid { assert_eq!(Request::from_line(b"GET", raw).query_pairs().err(), Some(INVALID_QUERY)); }
+}
+
+#[test]
+fn query_limits_count_pairs_not_empty_segments() {
+    let mut raw = b"/?".to_vec();
+    for _ in 0..PAIR_LIMIT { raw.extend_from_slice(b"&&x"); }
+    assert_eq!(Request::from_line(b"GET", &raw).query_pairs().unwrap().len(), PAIR_LIMIT);
+    raw.extend_from_slice(b"&extra");
+    assert_eq!(Request::from_line(b"GET", &raw).query_pairs().err(), Some(INVALID_QUERY));
+    let mut wire = b"GET /?k=".to_vec();
+    let suffix = b" HTTP/1.0\r\n";
+    let size = LINE_LIMIT - wire.len() - suffix.len();
+    wire.resize(LINE_LIMIT - suffix.len(), b'a');
+    wire.extend_from_slice(suffix);
+    wire.extend_from_slice(b"\r\n");
+    let Progress::Complete(_, request) = parse(&wire) else { panic!("expected maximum request line") };
+    assert_eq!(request.query_pairs().unwrap()[0].1.len(), size);
+}
+
+#[test]
+fn response_metadata_rejections_are_atomic() {
+    let mut r = Response::new(Status::BadRequest, b"x".to_vec()).unwrap();
+    r.add_header(b"Vary", b"A,  B").unwrap();
+    let names: &[&[u8]] = &[b"vArY", b"", b"bad name", b"a:", b"x\n", b"a\r\nInjected",
+        b"\x00", b"content-TYPE",
+        b"location", b"Set-cookie", b"connection", b"content-length", b"transfer-encoding",
+        b"trailer", b"upgrade", b"te", b"keep-alive", b"proxy-connection"];
+    for &name in names { assert!(r.add_header(name, b"x").is_err()); }
+    let values: &[&[u8]] = &[b" x", b"x ", b"\t", b"x\r\nInjected: y", b"\x7f", b"\xff"];
+    for &value in values { assert!(r.add_header(b"X", value).is_err()); }
+    r.add_header(b"X", b"").unwrap();
+    assert_eq!(handler_response(Version::V10, &r, b"POST").unwrap().as_slice(),
+        b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nVary: A,  B\r\nX: \r\nContent-Length: 1\r\n\r\nx");
+}
+
+#[test]
+fn metadata_size_and_count_include_helper_fields() {
+    let mut r = Response::new(Status::Ok, Vec::new()).unwrap();
+    let cookies = b"Set-Cookie: a=; Path=/; Secure; HttpOnly; SameSite=Lax\r\n";
+    let left = METADATA_BYTES - cookies.len() - b"X: \r\n".len();
+    assert!(r.add_header(b"X", &vec![b'a'; METADATA_BYTES - 4]).is_err());
+    r.add_header(b"X", &vec![b'a'; left]).unwrap();
+    assert!(r.set_cookie(b"a", b"x").is_err());
+    r.set_cookie(b"a", b"").unwrap();
+    assert!(r.add_header(b"Y", b"").is_err());
+    let mut expected = b"HTTP/1.1 200 OK\r\nConnection: close\r\nX: ".to_vec();
+    let value_end = expected.len() + left;
+    expected.resize(value_end, b'a');
+    expected.extend_from_slice(b"\r\n");
+    expected.extend_from_slice(cookies);
+    expected.extend_from_slice(b"Content-Length: 0\r\n\r\n");
+    assert_eq!(handler_response(Version::V11, &r, b"GET").unwrap(), expected);
+    let mut r = Response::redirect(b"/").unwrap();
+    let mut expected = b"HTTP/1.0 302 Found\r\nConnection: close\r\nLocation: /\r\n".to_vec();
+    for i in 1..METADATA_LINES {
+        let name = i.to_string();
+        r.add_header(name.as_bytes(), b"").unwrap();
+        expected.extend_from_slice(name.as_bytes());
+        expected.extend_from_slice(b": \r\n");
+    }
+    assert!(r.content_type(b"text/plain").is_err());
+    expected.extend_from_slice(b"\r\n");
+    assert_eq!(handler_response(Version::V10, &r, b"HEAD").unwrap(), expected);
+}
+
+#[test]
+fn media_types_and_cookie_grammar() {
+    let mut r = Response::new(Status::NoContent, Vec::new()).unwrap();
+    let bad: &[&[u8]] = &[b"", b"/x", b"x/", b"-x/y", b"x/.y", b"*/*", b"x/y,z",
+        b"x/y/z", b"x/y; charset=\"utf-8\"", b"x/y;charset=utf-8", b"x/y; charset=UTF-8"];
+    for &media in bad { assert!(r.content_type(media).is_err()); }
+    for n in [127, 128] {
+        let mut media = vec![b'a'; n];
+        media.push(b'/');
+        media.extend_from_slice(&vec![b'b'; n]);
+        let mut capped = Response::new(Status::Ok, Vec::new()).unwrap();
+        assert_eq!(capped.content_type(&media).is_ok(), n == 127);
+    }
+    r.content_type(b"a!#$&-^_.+/B; charset=utf-8").unwrap();
+    assert!(r.content_type(b"text/plain").is_err());
+    assert!(r.set_cookie(b"a=b", b"").is_err());
+    assert!(r.set_cookie(b"", b"").is_err());
+    for byte in 0u8..=255 {
+        let mut cookie = Response::new(Status::Ok, Vec::new()).unwrap();
+        let valid = byte == 33 || (byte >= 35 && byte <= 43) || (byte >= 45 && byte <= 58)
+            || (byte >= 60 && byte <= 91) || (byte >= 93 && byte <= 126);
+        assert_eq!(cookie.set_cookie(b"ID", &[byte]).is_ok(), valid);
+    }
+    assert!(r.set_cookie(b"id\r\nInjected", b"").is_err());
+    assert!(r.set_cookie(b"id", b"\r\nInjected").is_err());
+    r.set_cookie(b"id", b"").unwrap();
+    assert!(r.set_cookie(b"id", b"other").is_err());
+    r.set_cookie(b"ID", b"a=b").unwrap();
+    assert_eq!(handler_response(Version::V11, &r, b"GET").unwrap().as_slice(),
+        b"HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Type: a!#$&-^_.+/B; charset=utf-8\r\nSet-Cookie: id=; Path=/; Secure; HttpOnly; SameSite=Lax\r\nSet-Cookie: ID=a=b; Path=/; Secure; HttpOnly; SameSite=Lax\r\n\r\n");
+    assert!(Response::new(Status::NoContent, vec![0]).is_none());
+}
+
+#[test]
+fn redirect_validates_path_separately_from_query() {
+    let valid: &[&[u8]] = &[b"/", b"/?", b"/a~_-.9/end/", b"/?x=%2f/%ff??"];
+    for &raw in valid { assert!(Response::redirect(raw).is_some()); }
+    let bad: &[&[u8]] = &[b"", b"https://host/x", b"//host", b"/a//", b"/../x", b"/x/.", b"/%2e",
+        b"/.?q", b"/x%2fy", b"/x\\y", b"/x:y", b"/#frag", b"/x?%", b"/?x=%0A", b"/?x=%7f",
+        b"/?x=\\y", b"/?x=\r\nInjected: y"];
+    for &raw in bad { assert!(Response::redirect(raw).is_none()); }
 }
