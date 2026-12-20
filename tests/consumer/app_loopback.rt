@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 struct Stage(u8);
 
+const APP_KEEP_ALIVE_CAP: usize = 100;
+
 fn seed(req: &Request, values: &mut RequestValues) -> Result<Option<Response>, ApplicationError> {
     assert!(req.path() != b"/missing" && req.method() != b"TRACE");
     assert!(values.get::<Stage>().is_none());
@@ -133,7 +135,7 @@ fn request_health(client: &mut TcpStream) -> io::Result<()> {
 
 fn serial_health() -> io::Result<()> {
     let router = health_app()?.into_router()?;
-    let server = Server::bind("127.0.0.1:0", ServerConfig::default())?;
+    let server = Server::bind_with_keep_alive("127.0.0.1:0", ServerConfig::default(), APP_KEEP_ALIVE_CAP)?;
     let address = server.local_addr()?;
     let stop = AtomicBool::new(false);
     thread::scope(|scope| -> io::Result<()> {
