@@ -65,6 +65,7 @@ These rules apply to everyone and every tool working in this repository.
 - Keep canonical documentation in the repository without a private knowledge base dependency. Use [README](README.md) for the current project overview, [PLAN.md](PLAN.md) for the roadmap, [CONTRIBUTING.md](CONTRIBUTING.md) for contributor workflow, and [docs/](docs/README.md) for user documentation. Keep project standards here and `CLAUDE.md` as a pointer to this file.
 - Research mature frameworks and upstream Rattle and Anthropic repositories. Use their conventions as references, not templates or evidence of equivalent Rattle tooling.
 - Use Tutorials, Guides, Concepts, and Reference categories only when implemented material justifies them. Add examples only when they are executable. Do not create empty pages or directories or document nonexistent usage, APIs, or installation.
+- Keep tracked files, scripts, workflows, and documentation purposeful. Remove obsolete or redundant code and artifacts; avoid duplicate documentation and unnecessary development infrastructure. Keep the roadmap actionable and separate unrelated cleanup from a scoped contribution.
 - Use `SECURITY.md` for vulnerability reporting and supported release policy once a disclosure channel and release policy are verified. Defer changelog, code of conduct, and site configuration until justified. Add a license only with owner approval.
 
 ## 12. CI and platform
@@ -79,6 +80,7 @@ These rules apply to everyone and every tool working in this repository.
 - Inspect project instructions, relevant files, and checks. Verify upstream Rattle assumptions before relying on them.
 - Ask before major architecture changes, new dependencies, scope expansion, or license changes. Implement only the agreed scope and assess how it affects architecture and the public API.
 - Follow the [contribution workflow](CONTRIBUTING.md). Review the complete diff for correctness, architecture, public API, errors, resource ownership, concurrency, security, test quality, documentation, dependencies, and performance.
+- After each successful merge, follow the [branch and worktree cleanup procedure](CONTRIBUTING.md#submit-and-merge). Verify the intended changes on the default branch and account for squash or rebase merges before removing task branches or clean worktrees. Preserve uncommitted, unique, user-created, and active dependent work.
 - Address technical debt only when it materially affects quality. Record significant follow-up work as actionable tasks in [PLAN.md](PLAN.md). Do not mix unrelated refactoring into the change.
 
 ## 14. Definition of done

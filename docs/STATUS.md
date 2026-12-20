@@ -7,7 +7,7 @@ Fang is under development. Its [HTTP exchange](../src/lib.rt), [parser and seria
 - The exchange, routing, and middleware are verified but are not supported or stable application APIs.
 - The [getting-started guide](GETTING_STARTED.md) covers the verified downstream health endpoint example. The example and API do not imply production suitability or API stability.
 - There is no installable Fang package.
-- There are no Fang releases.
+- FANG-010 is In progress. The [source release workflow](../.github/workflows/release.yml) targets `v0.1.0`; its [hosted reproduction procedure](../CONTRIBUTING.md#reproduce-the-source-release) distinguishes PR checks from verification of the published assets. Required tag protection is not verified, so no release tag has been pushed.
 - Fang is not usable or deployable.
 
 Upstream [Rattle](https://github.com/anthropics/rattle) is a research preview and warns against using it for production use cases.
@@ -91,6 +91,6 @@ The [project plan](../PLAN.md) defines the sequence:
 - Complete: method-and-path routing and handler responses (FANG-007).
 - Complete: middleware and recoverable request errors (FANG-008).
 - Complete: executable example and getting-started guide (FANG-009).
-- In progress: a reproducible source-only `v0.1.0` release under the owner-approved Apache-2.0 license (FANG-010).
+- In progress: a reproducible source-only `v0.1.0` release under the owner-approved Apache-2.0 license (FANG-010); publication awaits verified tag protection.
 
 No framework item is available until it is implemented, documented, and verified by remote Linux CI.

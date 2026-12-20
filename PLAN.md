@@ -107,9 +107,9 @@ Documentation checks do not verify the Rattle toolchain. Pass and merge the pinn
 
 - [ ] **FANG-010: Produce a reproducible tagged release** — In progress
   - **Objective:** Release the verified MVP through remote Linux CI alone.
-  - **Scope:** Reproducible tagged release packaging and publication.
-  - **Dependencies:** FANG-009, approved release access, and an owner-approved license for an open-source release.
-  - **Deliverables:** A tagged release produced in remote Linux CI and documented reproduction instructions.
+  - **Scope:** Publish only the source archive and SHA-256 manifest for `v0.1.0`, without compiler binaries or a registry package.
+  - **Dependencies:** FANG-009, the approved [Apache License 2.0](LICENSE), authorization for hosted publication of `v0.1.0`, and an active repository tag-protection rule that restricts creation to an authorized publisher and prevents the tag from being updated or deleted. Publication authorization and license approval are granted; the required protection is not verified.
+  - **Deliverables:** A tagged release produced by the [hosted workflow](.github/workflows/release.yml) and [hosted reproduction instructions](CONTRIBUTING.md#reproduce-the-source-release).
   - **Acceptance:** Remote Linux CI produces and reproduces the release from its tag. Review confirms all MVP conditions are met.
 
 ## MVP non-goals
