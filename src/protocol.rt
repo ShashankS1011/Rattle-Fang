@@ -1,9 +1,8 @@
-use crate::RequestError;
+use crate::{hex, JsonError, JsonText, RequestError, BODY_LIMIT};
 
 pub(super) const LINE_LIMIT: usize = 2048;
 const HEAD_LIMIT: usize = 8192;
 const HEADER_LIMIT: usize = 32;
-const BODY_LIMIT: usize = 65536;
 const PAIR_LIMIT: usize = 32;
 const METADATA_LINES: usize = 32;
 const METADATA_BYTES: usize = 8192;
@@ -38,6 +37,20 @@ impl Request {
     /// Borrow the exact declared body bytes; absent or zero length yields an empty slice.
     pub fn body(&self) -> &[u8] { &self.body }
 
+    /// Validate one JSON document after checking its single Content-Type field.
+    pub fn json(&self) -> Result<JsonText<'_>, JsonError> {
+        let mut found = false;
+        for (name, value) in &self.headers {
+            if !name.eq_ignore_ascii_case(b"content-type") { continue; }
+            let suffix = b"; charset=utf-8";
+            let media = if value.ends_with(suffix) { &value[..value.len() - suffix.len()] } else { value.as_slice() };
+            if found || !media.eq_ignore_ascii_case(b"application/json") { return Err(JsonError::MediaType); }
+            found = true;
+        }
+        if !found { return Err(JsonError::MediaType); }
+        JsonText::parse(self.body())
+    }
+
     /// Borrow each matching field in wire order, without splitting comma lists.
     pub fn header_values<'a>(&'a self, name: &[u8]) -> Vec<&'a [u8]> {
         let mut values = Vec::new();
@@ -65,15 +78,6 @@ impl Request {
             }
         }
         Ok(pairs)
-    }
-}
-
-fn hex(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        _ => None,
     }
 }
 
@@ -123,6 +127,15 @@ pub struct Response {
 }
 
 impl Response {
+    /// Validate owned JSON bytes without reformatting; a 204 cannot carry JSON.
+    pub fn json(status: Status, body: Vec<u8>) -> Result<Self, JsonError> {
+        if matches!(status, Status::NoContent) { return Err(JsonError::NoContent); }
+        JsonText::parse(&body)?;
+        let mut response = Self::new(status, body).ok_or(JsonError::TooLarge)?;
+        response.insert(b"Content-Type", b"application/json".to_vec());
+        Ok(response)
+    }
+
     /// Reject bodies above 64 KiB and nonempty bodies for `NoContent`.
     pub fn new(status: Status, body: Vec<u8>) -> Option<Self> {
         if body.len() > BODY_LIMIT { return None; }
@@ -651,6 +664,16 @@ fn fixed_response_bytes() {
         b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 3\r\n\r\nOK\n");
     assert_eq!(response(None).unwrap().as_slice(),
         b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n");
+}
+
+#[test]
+fn json_response_preserves_spelling_and_reserves_media_type() {
+    let mut r = Response::json(Status::Ok, b" -2E+999 ".to_vec()).unwrap();
+    assert!(r.content_type(b"text/plain").is_err());
+    assert_eq!(handler_response(Version::V11, &r, b"POST").unwrap().as_slice(),
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n -2E+999 ");
+    assert_eq!(handler_response(Version::V11, &r, b"HEAD").unwrap().as_slice(),
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n");
 }
 
 #[test]

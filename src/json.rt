@@ -1,0 +1,262 @@
+use crate::{hex, BODY_LIMIT};
+
+const DEPTH_LIMIT: usize = 32;
+
+/// JSON failures carry neither submitted bytes nor parser diagnostics.
+#[derive(Debug)]
+pub enum JsonError {
+    TooLarge,
+    TooDeep,
+    Invalid,
+    NotString,
+    MediaType,
+    NoContent,
+}
+
+/// One validated JSON document borrowing the original UTF-8 bytes.
+pub struct JsonText<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> JsonText<'a> {
+    /// Borrow one complete document, bounded by 64 KiB and 32 container levels.
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, JsonError> {
+        if bytes.len() > BODY_LIMIT { return Err(JsonError::TooLarge); }
+        std::str::from_utf8(bytes).map_err(|_| JsonError::Invalid)?;
+        Cursor { bytes, pos: 0 }.document()?;
+        Ok(Self { bytes })
+    }
+
+    /// Include the original surrounding whitespace and numeric spelling.
+    pub fn as_bytes(&self) -> &'a [u8] { self.bytes }
+
+    /// Decode a string root into owned UTF-8 bytes.
+    pub fn decode_string(&self) -> Result<Vec<u8>, JsonError> {
+        let mut c = Cursor { bytes: self.bytes, pos: 0 };
+        c.space();
+        if c.peek() != b'"' { return Err(JsonError::NotString); }
+        let mut out = Vec::new();
+        c.string(Some(&mut out))?;
+        Ok(out)
+    }
+}
+
+/// Quote UTF-8 bytes as a JSON string; the limit includes both quotes and all escapes.
+pub fn quote_json_string(bytes: &[u8]) -> Result<Vec<u8>, JsonError> {
+    if bytes.len() > BODY_LIMIT - 2 { return Err(JsonError::TooLarge); }
+    std::str::from_utf8(bytes).map_err(|_| JsonError::Invalid)?;
+    let digits = b"0123456789abcdef";
+    let mut out = vec![b'"'];
+    for &b in bytes {
+        let size = match b { b'"' | b'\\' => 2, 0..=31 => 6, _ => 1 };
+        if size > BODY_LIMIT - 1 - out.len() { return Err(JsonError::TooLarge); }
+        match b {
+            b'"' | b'\\' => { out.push(b'\\'); out.push(b); }
+            0..=31 => {
+                out.extend_from_slice(b"\\u00");
+                out.push(digits[(b / 16) as usize]);
+                out.push(digits[(b % 16) as usize]);
+            }
+            _ => out.push(b),
+        }
+    }
+    out.push(b'"');
+    Ok(out)
+}
+
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    // NUL and EOF are both invalid wherever a token byte is required.
+    fn peek(&self) -> u8 {
+        if self.pos < self.bytes.len() { self.bytes[self.pos] } else { 0 }
+    }
+
+    fn take(&mut self, b: u8) -> bool {
+        if self.pos == self.bytes.len() || self.bytes[self.pos] != b { return false; }
+        self.pos += 1;
+        true
+    }
+
+    fn literal(&mut self, word: &[u8]) -> Result<(), JsonError> {
+        if !self.bytes[self.pos..].starts_with(word) { return Err(JsonError::Invalid); }
+        self.pos += word.len();
+        Ok(())
+    }
+
+    fn space(&mut self) {
+        while matches!(self.peek(), b' ' | b'\t' | b'\n' | b'\r') { self.pos += 1; }
+    }
+
+    fn digits(&mut self) -> Result<(), JsonError> {
+        let start = self.pos;
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+            self.pos += 1;
+        }
+        if self.pos == start { Err(JsonError::Invalid) } else { Ok(()) }
+    }
+
+    fn number(&mut self) -> Result<(), JsonError> {
+        self.take(b'-');
+        if !self.take(b'0') { self.digits()?; }
+        if self.take(b'.') { self.digits()?; }
+        if self.take(b'e') || self.take(b'E') {
+            if !self.take(b'+') { self.take(b'-'); }
+            self.digits()?;
+        }
+        Ok(())
+    }
+
+    fn quad(&mut self) -> Result<u32, JsonError> {
+        let mut code: u32 = 0;
+        for _ in 0..4 {
+            code = code * 16 + hex(self.peek()).ok_or(JsonError::Invalid)? as u32;
+            self.pos += 1;
+        }
+        Ok(code)
+    }
+
+    fn escape(&mut self) -> Result<char, JsonError> {
+        let b = *self.bytes.get(self.pos).ok_or(JsonError::Invalid)?;
+        self.pos += 1;
+        match b {
+            b'"' | b'\\' | b'/' => Ok(b as char),
+            b'b' => Ok('\x08'),
+            b'f' => Ok('\x0c'),
+            b'n' => Ok('\n'),
+            b'r' => Ok('\r'),
+            b't' => Ok('\t'),
+            b'u' => {
+                let mut code = self.quad()?;
+                if code >= 0xd800 && code <= 0xdbff {
+                    self.literal(b"\\u")?;
+                    let low = self.quad()?;
+                    if low < 0xdc00 || low > 0xdfff { return Err(JsonError::Invalid); }
+                    code = 0x10000 + (code - 0xd800) * 1024 + (low - 0xdc00);
+                }
+                char::from_u32(code).ok_or(JsonError::Invalid)
+            }
+            _ => Err(JsonError::Invalid),
+        }
+    }
+
+    fn string(&mut self, mut out: Option<&mut Vec<u8>>) -> Result<(), JsonError> {
+        if !self.take(b'"') { return Err(JsonError::Invalid); }
+        loop {
+            if self.take(b'"') { return Ok(()); }
+            if self.take(b'\\') {
+                let ch = self.escape()?;
+                if let Some(dst) = &mut out {
+                    let mut buf = [0; 4];
+                    dst.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                }
+            } else {
+                let b = self.peek();
+                if b < 32 { return Err(JsonError::Invalid); }
+                self.pos += 1;
+                if let Some(dst) = &mut out { dst.push(b); }
+            }
+        }
+    }
+
+    fn member(&mut self) -> Result<(), JsonError> {
+        self.string(None)?;
+        self.space();
+        if self.take(b':') { Ok(()) } else { Err(JsonError::Invalid) }
+    }
+
+    fn document(&mut self) -> Result<(), JsonError> {
+        // Each pending container stores only its expected closing delimiter.
+        let mut end = [0u8; DEPTH_LIMIT];
+        let mut depth = 0;
+        loop {
+            self.space();
+            match self.peek() {
+                b'[' | b'{' => {
+                    if depth == DEPTH_LIMIT { return Err(JsonError::TooDeep); }
+                    let close = if self.peek() == b'[' { b']' } else { b'}' };
+                    self.pos += 1;
+                    self.space();
+                    if !self.take(close) {
+                        end[depth] = close;
+                        depth += 1;
+                        if close == b'}' { self.member()?; }
+                        continue;
+                    }
+                }
+                b'"' => self.string(None)?,
+                b't' => self.literal(b"true")?,
+                b'f' => self.literal(b"false")?,
+                b'n' => self.literal(b"null")?,
+                b'-' | b'0'..=b'9' => self.number()?,
+                _ => return Err(JsonError::Invalid),
+            }
+            // A complete value either ends its parent or requires another element.
+            loop {
+                self.space();
+                if depth == 0 {
+                    return if self.pos == self.bytes.len() { Ok(()) } else { Err(JsonError::Invalid) };
+                }
+                let close = end[depth - 1];
+                if self.take(close) { depth -= 1; continue; }
+                if !self.take(b',') { return Err(JsonError::Invalid); }
+                self.space();
+                if close == b'}' { self.member()?; }
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn grammar_consumes_one_complete_value() {
+    let valid: &[&[u8]] = &[b"null", b" true\t", b"false", b"\"\"", b"-0", b"0", b"1", b"0.0",
+        b"1.25", b"2e3", b"-9e+300000", b"[1.5E-0,[],{}]", b" {\"x\" : [true,null], \"x\": false}\r\n"];
+    for &bytes in valid { assert_eq!(JsonText::parse(bytes).unwrap().as_bytes(), bytes); }
+    let invalid: &[&[u8]] = &[b"", b"\r\n", b"\xef\xbb\xbf{}", b"null false", b"null\x00", b"False",
+        b"nu", b"01", b"-", b"+0", b".5", b"2.", b"1e", b"2e+", b"-00", b"NaN",
+        b"[", b"[1", b"[,]", b"[null,]", b"[true false]", b"[\x0b1]", b"[[}]", b"{1:2}",
+        b"{\"a\" 1}", b"{\"a\":}", b"{\"a\":1,}", b"{}[]", b"\"abc", b"\"a\nb\"",
+        b"\"\\x00\"", b"\"\\u111\"", b"\"\\u01Fg\"", b"\"\\uDC00\"", b"\"\\ud800x\"",
+        b"\"\\ud800\\ud800\"", b"\"\xc0\x80\"", b"\"\xed\xa0\x80\"", b"\"\xf4\x90\x80\x80\""];
+    for &bytes in invalid { assert!(matches!(JsonText::parse(bytes), Err(JsonError::Invalid))); }
+    assert!(matches!(JsonText::parse(b"[]").unwrap().decode_string(), Err(JsonError::NotString)));
+}
+
+#[test]
+fn depth_counts_empty_and_nonempty_containers() {
+    for depth in [32, 33] {
+        let mut bytes = vec![b'['; depth];
+        bytes.resize(2 * depth, b']');
+        assert_eq!(JsonText::parse(&bytes).is_ok(), depth == 32);
+        let mut bytes = Vec::new();
+        for _ in 0..depth { bytes.extend_from_slice(b"{\"a\":"); }
+        bytes.push(b'0');
+        let len = bytes.len() + depth;
+        bytes.resize(len, b'}');
+        assert_eq!(JsonText::parse(&bytes).is_ok(), depth == 32);
+    }
+}
+
+#[test]
+fn string_round_trip_and_expansion_limits() {
+    let input = b" \"\\\x00\x08\x0c\n\r\t/\xf4\x8f\xbf\xbf";
+    let encoded = quote_json_string(input).unwrap();
+    assert_eq!(JsonText::parse(&encoded).unwrap().decode_string().unwrap().as_slice(), input);
+    let escaped = b"\n\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u00ff\\ud800\\udc00\\uDBFF\\uDFFF\" ";
+    assert_eq!(JsonText::parse(escaped).unwrap().decode_string().unwrap().as_slice(),
+        b"\"\\/\x08\x0c\n\r\t\xc3\xbf\xf0\x90\x80\x80\xf4\x8f\xbf\xbf");
+    assert!(matches!(quote_json_string(b"\xf0\x90"), Err(JsonError::Invalid)));
+    let mut raw = vec![b'x'; BODY_LIMIT - 8];
+    raw.push(0);
+    let mut exact = quote_json_string(&raw).unwrap();
+    assert_eq!(exact.len(), BODY_LIMIT);
+    assert!(JsonText::parse(&exact).is_ok());
+    raw.push(b'x');
+    assert!(matches!(quote_json_string(&raw), Err(JsonError::TooLarge)));
+    exact.push(b' ');
+    assert!(matches!(JsonText::parse(&exact), Err(JsonError::TooLarge)));
+}
