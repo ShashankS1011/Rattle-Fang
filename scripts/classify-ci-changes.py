@@ -17,6 +17,9 @@ def classify(paths):
         elif path.rsplit("/", 1)[-1] == ".gitattributes":
             # Attributes can affect both checkout and archive contents.
             checks.update(exchange=True, consumer=True, release=True)
+        elif path == "README.md":
+            # The consumer verifies the executable example embedded in README.
+            checks.update(exchange=True, consumer=True, release=True)
         elif path.lower().endswith((".md", ".mdx")) or path in {
             ".github/workflows/docs.yml",
             "scripts/check-docs.py",

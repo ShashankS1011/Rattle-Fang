@@ -62,6 +62,7 @@ class ClassifierTests(unittest.TestCase):
             (("PLAN.md", "notes.MDX", "docs/guide.md", ".github/workflows/docs.yml",
               "docs/notes\nexample.md",
               "scripts/check-docs.py", "scripts/test-check-docs.py"), ()),
+            (("README.md",), ("exchange", "consumer", "release")),
             (("src/new.rt", "README.md"), ("exchange", "consumer", "release")),
             (("BUILD.bazel", "MODULE.bazel", ".bazelversion"), ("exchange", "consumer", "release")),
             (("tests/consumer/BUILD.bazel",), ("consumer", "release")),
