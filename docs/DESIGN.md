@@ -31,9 +31,9 @@ Field names are HTTP token bytes with no whitespace before the colon and are com
 - The request-head read deadline starts when `accept` returns; a separate five-second response-write deadline starts when the response is ready. Both use a monotonic clock across partial I/O. Per-call socket timeouts alone do not bound slow trickle input. Neither deadline covers `accept` or handler execution.
 - `serve_one` returns `200 OK` in the request version on success and rejects non-`GET` methods. Both entry points reject malformed, unsupported, or oversized input with fixed `HTTP/1.0 400 Bad Request`; the body is `Bad Request\n`, except that a recognized `HEAD` request receives no response body or `Content-Length`. The rejection never reflects input. Other responses include exact `Content-Length` and `Connection: close`. The exchange stops reading at the first complete head and does not parse trailing bytes as a body or another request. It does not drain trailing bytes to avoid an unbounded wait; closing with unread data may reset the TCP connection, so clients must not send a body or pipeline requests. Incomplete EOF, timeout, or transport failure closes without a response. A write failure after partial output can leave the peer with a truncated response.
 
-The core exchange is verified; routing and middleware remain in progress. None is a supported API or production-readiness claim. Upstream Rattle does not guarantee that programs terminate or stay within resource bounds.
+The core exchange, routing, and middleware have passed the pinned Linux workflow. The APIs are not stable and this is not a production-readiness claim. Upstream Rattle does not guarantee that programs terminate or stay within resource bounds.
 
-### Routing and handlers (In progress)
+### Routing and handlers (Implemented; API not stable)
 
 `Route::new(method, path, handler)` copies the registration bytes and stores a function pointer of type `fn(&Request) -> Result<Response, RequestError>`. It returns `None` unless the method is a nonempty HTTP token, the path is valid under the target grammar with no literal `?`, and both fit in one request line.
 
@@ -43,7 +43,7 @@ The handler borrows a read-only request. `method()` and `target()` expose the or
 
 `Response::new(status, body)` takes ownership of the body bytes and returns `None` above 65,536 bytes. The handler chooses `Status::Ok` or `Status::NotFound`; Fang writes the corresponding status line in the request version, framing headers, and body. `HEAD` handlers run normally, but response payloads and `Content-Length` are omitted because routes match methods independently. Method tokens are routing keys, not full HTTP method implementations: Fang does not tunnel for `CONNECT` or allow request bodies for methods such as `POST`. Handler execution is not subject to either I/O deadline.
 
-### Middleware and error handling (In progress)
+### Middleware and error handling (Implemented; API not stable)
 
 `serve_one_with_middleware(listener, routes, middleware)` borrows both slices for one exchange. A malformed request or route miss never enters middleware. After the first route matches, Fang calls each `Middleware` function with the same read-only request, in slice order. `Ok(None)` continues to the next function, or to the handler at the end of the chain. `Ok(Some(response))` sends that response without calling later middleware or the handler. `serve_one_with_routes` uses an empty chain.
 

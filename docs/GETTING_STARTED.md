@@ -1,6 +1,6 @@
 # Run a one-shot health endpoint
 
-The [health example](../tests/consumer/health_example.rt) registers one exact method-and-path route, `GET /healthz`. Its handler returns `200 OK` with the six-byte body `ready\n`. The routing API and this example await hosted verification; neither is a stable application interface.
+The [health example](../tests/consumer/health_example.rt) registers one exact method-and-path route, `GET /healthz`. Its handler returns `200 OK` with the six-byte body `ready\n`. The routing API has passed hosted verification but is not stable. The example's execution awaits hosted verification.
 
 ## Run the consumer test
 

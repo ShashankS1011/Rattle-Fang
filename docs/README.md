@@ -1,6 +1,6 @@
 # Fang documentation
 
-The bounded HTTP exchange is implemented; routing, middleware, and the example await hosted verification. These documents describe what the repository contains, how the project operates, and what work is Planned.
+The bounded HTTP exchange, routing, and middleware are verified; the example awaits hosted verification. These documents describe what the repository contains, how the project operates, and what work is Planned.
 
 ## Index
 
