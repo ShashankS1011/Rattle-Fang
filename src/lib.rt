@@ -47,6 +47,7 @@ fn read_request(stream: &mut TcpStream, start: Instant, routed: bool) -> Option<
                         if count == 0 { return None; }
                         offset += count;
                     }
+                    remaining(start)?;
                     return Some(Progress::Complete(version, request));
                 }
                 decision => return Some(decision),
