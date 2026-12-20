@@ -50,6 +50,20 @@ The handler borrows a read-only request. `method()` and `target()` expose the or
 
 `Response::new(status, body)` takes ownership of at most 65,536 bytes. `Status::Ok`, `NotFound`, `BadRequest`, and `NoContent` select 200, 404, 400, and 204 respectively. Construction returns `None` above the body cap or for a nonempty 204. Adding variants to this unstable public enum can break exhaustive matches. `HEAD` handlers run normally; metadata is sent, but neither a payload nor `Content-Length` is sent for `HEAD` or 204. Fang writes application responses in the request version. Method tokens are routing keys, not full HTTP method implementations; Fang does not tunnel for `CONNECT`. Handler execution is not subject to either I/O deadline.
 
+### Compiled pattern routing (pending hosted verification)
+
+`RouterBuilder::new(middleware)` starts a table separate from legacy `Route` slices. Register `add_pattern(method, pattern, handler, middleware)`, then consume the builder with `build()`. `serve_one_with_router(listener, router)` borrows the resulting reusable router for one synchronous exchange. It uses the same parser, deadlines, callback results, error redaction, and response framing as exact routing.
+
+Patterns use the existing origin-form path and method limits. A literal segment compares raw bytes. A whole `:name` segment matches one nonempty segment; a terminal `*name` matches the remaining nonempty suffix, including slashes. For example, `/file/*rest` matches `/file//` with `rest` equal to `/`, but not `/file/`. Names start with an ASCII letter or underscore and continue with ASCII letters, digits or underscores. Empty names, embedded markers, duplicate names, and more than 16 captures are errors. The query never participates. Slash runs, trailing slashes, case and percent-escape spelling are significant.
+
+`RouteGroup::new(prefix, middleware)` and `group.nested(prefix, middleware)` own their literal prefixes and callback lists. `builder.add_group_pattern(group, method, pattern, handler, middleware)` concatenates the prefixes and local pattern exactly as supplied: `/api` plus `/` is `/api/`, not `/api` or a prefix match for `/apix`. Registration copies its inputs. An invalid registration returns an error without adding a route. After composition, two patterns for the same method cannot have identical literal segments and capture kinds in the same positions, even with different capture names.
+
+Dispatch scans the flat route table. Among **complete** matches for the requested method it compares segment kinds left to right: literal before parameter before wildcard. Registration order does not break ties. Before the first callback, only the winner's capture names and byte ranges are stored on the request. `request.param(name)` borrows the corresponding raw bytes from `request.path()` or returns `None`. Middleware runs router-wide, outer group, inner group, then route-local, in insertion order at each level. The first early response or error skips the rest, including the handler.
+
+A path miss returns the fixed 404. A matching path without the requested method returns 405 with `Allow` containing every explicitly registered method matching the complete path, even on less specific patterns. The list is byte-sorted, case-sensitive, deduplicated and separated by `, `. `build()` rejects a table if **all** distinct methods, including separators, would exceed 2048 bytes. No `HEAD` or `OPTIONS` is inferred. Neither misses nor 405 responses enter middleware; the usual `HEAD` body and length suppression applies. Legacy exact routes still use first registration and return 404 for wrong methods.
+
+The [nested group consumer example](../tests/consumer/group_example.rt) checks captures, short circuits and exact HTTP/1.0 and HTTP/1.1 wire responses on loopback. Its hosted Bazel target is `//:group_example_test` in `tests/consumer`.
+
 ### Response metadata
 
 Fang emits fields in insertion order. Across all helpers, metadata is limited to 32 lines and 8,192 bytes, counting each `name: value` and CRLF but not the status line or framing. Failed additions leave the response unchanged.

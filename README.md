@@ -10,7 +10,9 @@ Fang is an experimental HTTP framework for [Rattle](https://github.com/anthropic
 - Return bounded response bodies and fixed, redacted protocol/application errors.
 - Verify a downstream Rattle consumer and an executable loopback health example on hosted Linux CI.
 
-The merged exchange is bodyless and does not serve continuously, reuse connections, or run handlers concurrently. FANG-012 adds bounded fixed-length request bodies, and FANG-013 adds request query/header helpers and validated response metadata on active development branches; both changes remain subject to hosted verification. A call to `serve_one_with_routes` blocks until a connection arrives and then handles only that connection. See the [status](docs/STATUS.md) and [design](docs/DESIGN.md) for verified limits.
+The exchange accepts bounded fixed-length request bodies and exposes request headers, query data, and validated response metadata. A call to `serve_one_with_routes` blocks until a connection arrives and then handles only that connection. Fang does not serve continuously, reuse connections, or run handlers concurrently.
+
+FANG-014 adds an opt-in [compiled router](docs/DESIGN.md#compiled-pattern-routing-pending-hosted-verification) with raw path captures, nested group middleware and method-specific dispatch. The [group example](tests/consumer/group_example.rt) and compiled router are pending hosted verification. Existing exact-route callers do not need to migrate.
 
 ## Quick start
 

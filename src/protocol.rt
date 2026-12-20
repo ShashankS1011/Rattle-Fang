@@ -16,6 +16,7 @@ pub struct Request {
     method: Vec<u8>,
     target: Vec<u8>,
     path_end: usize,
+    pub(super) captures: Vec<(Vec<u8>, usize, usize)>,
     headers: Vec<(Vec<u8>, Vec<u8>)>,
     pub(super) body: Vec<u8>,
 }
@@ -23,7 +24,7 @@ pub struct Request {
 impl Request {
     fn from_line(method: &[u8], target: &[u8]) -> Self {
         let path_end = target.iter().position(|b| *b == b'?').unwrap_or(target.len());
-        Self { method: method.to_vec(), target: target.to_vec(), path_end, headers: Vec::new(), body: Vec::new() }
+        Self { method: method.to_vec(), target: target.to_vec(), path_end, captures: Vec::new(), headers: Vec::new(), body: Vec::new() }
     }
 
     /// Return the original validated method token.
@@ -31,6 +32,14 @@ impl Request {
 
     /// Return the path bytes before the first literal query delimiter.
     pub fn path(&self) -> &[u8] { &self.target[..self.path_end] }
+
+    /// Borrow a winning pattern's raw path capture by case-sensitive name.
+    pub fn param(&self, name: &[u8]) -> Option<&[u8]> {
+        for (key, start, end) in &self.captures {
+            if key.as_slice() == name { return Some(&self.path()[*start..*end]); }
+        }
+        None
+    }
 
     /// Return the original validated origin-form target, including any query.
     pub fn target(&self) -> &[u8] { &self.target }
@@ -140,6 +149,12 @@ impl Response {
 
     fn empty_headers(reason: &'static [u8], body: Vec<u8>) -> Self {
         Self { reason, body, headers: Vec::new(), header_bytes: 0 }
+    }
+
+    pub(super) fn method_not_allowed(allow: Vec<u8>) -> Self {
+        let mut response = Self::empty_headers(b"405 Method Not Allowed", b"Method Not Allowed\n".to_vec());
+        response.insert(b"Allow", allow);
+        response
     }
 
     // Account for ": " and CRLF before copying any part of the field.
@@ -515,6 +530,73 @@ pub(super) fn too_large(is_head: bool) -> Option<Vec<u8>> {
 
 pub(super) fn internal_error(version: Version, is_head: bool) -> Option<Vec<u8>> {
     serialize(version, b"500 Internal Server Error", &[], b"Internal Server Error\n", is_head)
+}
+
+#[cfg(test)]
+fn identify(req: &Request) -> Result<Response, RequestError> {
+    let body: &[u8] = if let Some(raw) = req.param(b"id") {
+        assert!(req.param(b"tail").is_none());
+        raw
+    } else if let Some(raw) = req.param(b"tail") { raw } else { b"literal" };
+    Ok(Response::new(Status::Ok, body.to_vec()).unwrap())
+}
+
+#[test]
+fn compiled_dispatch_uses_only_complete_matches_in_precedence_order() {
+    use crate::RouterBuilder;
+    let patterns: &[&[u8]] = &[b"/*tail", b"/:id/end", b"/fixed/end", b"/fixed/:id/later", b"/fixed/*tail", b"/:id/last"];
+    for reversed in [false, true] {
+        let mut builder = RouterBuilder::new(&[]);
+        for i in 0..patterns.len() {
+            let j = if reversed { patterns.len() - 1 - i } else { i };
+            builder.add_pattern(b"GET", patterns[j], identify, &[]).unwrap();
+        }
+        let router = builder.build().unwrap();
+        let cases: &[(&[u8], &[u8])] = &[(b"/fixed/end", b"literal"), (b"/%2F/end?x", b"%2F"),
+            (b"/fixed/%2f/later", b"%2f"), (b"/fixed//x/?a", b"/x/"), (b"/fixed/", b"fixed/"),
+            (b"/fixed/value", b"value"), (b"/fixed/last", b"last"), (b"//end", b"/end"), (b"/", b"Not Found\n")];
+        for &(path, expected) in cases {
+            let mut request = Request::from_line(b"GET", path);
+            assert_eq!(router.dispatch(&mut request).unwrap().body.as_slice(), expected);
+        }
+    }
+}
+
+#[test]
+fn compiled_and_exact_method_misses_are_distinct() {
+    use crate::{Route, RouterBuilder};
+    let mut builder = RouterBuilder::new(&[]);
+    let mut request = Request::from_line(b"HEAD", b"/path");
+    builder.add_pattern(b"get", b"/*tail", identify, &[]).unwrap();
+    builder.add_pattern(b"GET", b"/:id", identify, &[]).unwrap();
+    builder.add_pattern(b"GET", b"/path", identify, &[]).unwrap();
+    let result = builder.build().unwrap().dispatch(&mut request).unwrap();
+    assert_eq!(result.reason, b"405 Method Not Allowed");
+    assert_eq!(result.headers.len(), 1);
+    assert_eq!(result.headers[0].0.as_slice(), b"Allow");
+    assert_eq!(result.headers[0].1.as_slice(), b"GET, get");
+    assert!(request.param(b"id").is_none());
+    let routes = [Route::new(b"GET", b"/path", identify).unwrap()];
+    let legacy = crate::routing::dispatch(&routes, &[], &request).unwrap();
+    assert_eq!(legacy.reason, b"404 Not Found");
+    assert!(legacy.headers.is_empty());
+}
+
+#[test]
+fn captures_remain_ranges_in_each_requests_path() {
+    use crate::RouterBuilder;
+    let mut builder = RouterBuilder::new(&[]);
+    builder.add_pattern(b"GET", b"/:id/*rest", identify, &[]).unwrap();
+    let router = builder.build().unwrap();
+    let mut first = Request::from_line(b"GET", b"/One/%2F//?rest=other");
+    let mut second = Request::from_line(b"GET", b"/two//");
+    router.dispatch(&mut first).unwrap();
+    router.dispatch(&mut second).unwrap();
+    assert_eq!(first.param(b"rest").unwrap(), b"%2F//");
+    assert_eq!(first.param(b"id").unwrap(), b"One");
+    assert_eq!(second.param(b"rest").unwrap(), b"/");
+    assert_eq!(second.param(b"id").unwrap(), b"two");
+    assert!(first.param(b"ID").is_none());
 }
 
 #[cfg(test)]

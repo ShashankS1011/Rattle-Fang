@@ -1,0 +1,87 @@
+#![dialect(Rust)]
+
+use fang::{Request, RequestError, Response, RouteGroup, Router, RouterBuilder, Status};
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::time::Duration;
+
+fn text(value: &[u8]) -> Response { Response::new(Status::Ok, value.to_vec()).unwrap() }
+
+fn gate(req: &Request, stage: &[u8]) -> Result<Option<Response>, RequestError> {
+    let order = req.raw_query().unwrap_or(b"");
+    if order.split(|b| *b == b',').any(|value| value == stage) {
+        if req.param(b"id").ok_or("missing capture")? != b"%2f" { return Err("unexpected capture"); }
+        Ok(Some(text(stage)))
+    } else { Ok(None) }
+}
+
+fn global(req: &Request) -> Result<Option<Response>, RequestError> { gate(req, b"global") }
+fn outer(req: &Request) -> Result<Option<Response>, RequestError> { gate(req, b"outer") }
+fn inner(req: &Request) -> Result<Option<Response>, RequestError> { gate(req, b"inner") }
+fn local(req: &Request) -> Result<Option<Response>, RequestError> { gate(req, b"local") }
+
+fn item(req: &Request) -> Result<Response, RequestError> {
+    assert!(req.param(b"other").is_none());
+    Ok(text(req.param(b"id").ok_or("missing capture")?))
+}
+
+fn root(req: &Request) -> Result<Response, RequestError> {
+    assert!(req.param(b"id").is_none());
+    Ok(text(b"root"))
+}
+
+fn suffix(req: &Request) -> Result<Response, RequestError> {
+    Ok(text(req.param(b"other").ok_or("missing suffix")?))
+}
+
+fn check(router: &Router, input: &[u8], expected: &[u8]) -> io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut client = TcpStream::connect(listener.local_addr()?)?;
+    client.set_write_timeout(Some(Duration::from_secs(5)))?;
+    client.set_read_timeout(Some(Duration::from_secs(5)))?;
+    client.write_all(input)?;
+    client.shutdown(Shutdown::Write)?;
+    fang::serve_one_with_router(&listener, router)?;
+    let mut received = Vec::new();
+    client.read_to_end(&mut received)?;
+    assert_eq!(received.as_slice(), expected);
+    Ok(())
+}
+
+fn main() -> io::Result<()> {
+    let mut builder = RouterBuilder::new(&[global]);
+    let api = RouteGroup::new(b"/api", &[outer]).unwrap();
+    let items = api.nested(b"/items", &[inner]).unwrap();
+    builder.add_group_pattern(&api, b"GET", b"/", root, &[]).unwrap();
+    builder.add_group_pattern(&api, b"HEAD", b"/", root, &[]).unwrap();
+    builder.add_group_pattern(&items, b"GET", b"/:id", item, &[local]).unwrap();
+    builder.add_pattern(b"GET", b"/api/items/*other", suffix, &[]).unwrap();
+    builder.add_pattern(b"Search", b"/api/items/%2f", root, &[]).unwrap();
+    builder.add_pattern(b"search", b"/api/items/*other", suffix, &[]).unwrap();
+    let router = builder.build().unwrap();
+    let cases: &[(&[u8], &[u8])] = &[
+        (b"?local,inner,outer,global", b"6\r\n\r\nglobal"), (b"?local,inner,outer", b"5\r\n\r\nouter"),
+        (b"?local,inner", b"5\r\n\r\ninner"), (b"?local", b"5\r\n\r\nlocal"), (b"", b"3\r\n\r\n%2f"),
+    ];
+    for &(query, suffix) in cases {
+        let mut input = b"GET /api/items/%2f".to_vec();
+        input.extend_from_slice(query);
+        input.extend_from_slice(b" HTTP/1.1\r\nHost:test\r\n\r\n");
+        let mut expected = b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ".to_vec();
+        expected.extend_from_slice(suffix);
+        check(&router, &input, &expected)?;
+    }
+    check(&router, b"GET /api/items/private?outer HTTP/1.0\r\n\r\n",
+        b"HTTP/1.0 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 22\r\n\r\nInternal Server Error\n")?;
+    check(&router, b"OPTIONS /api/items/%2f?global HTTP/1.0\r\n\r\n",
+        b"HTTP/1.0 405 Method Not Allowed\r\nConnection: close\r\nAllow: GET, Search, search\r\nContent-Length: 19\r\n\r\nMethod Not Allowed\n")?;
+    check(&router, b"HEAD /api/items/%2F?global HTTP/1.1\r\nHost:test\r\n\r\n",
+        b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nAllow: GET, search\r\n\r\n")?;
+    check(&router, b"GET /apix/items/x?global HTTP/1.0\r\n\r\n",
+        b"HTTP/1.0 404 Not Found\r\nConnection: close\r\nContent-Length: 10\r\n\r\nNot Found\n")?;
+    check(&router, b"GET /api HTTP/1.0\r\n\r\n",
+        b"HTTP/1.0 404 Not Found\r\nConnection: close\r\nContent-Length: 10\r\n\r\nNot Found\n")?;
+    check(&router, b"GET /api/ HTTP/1.0\r\n\r\n",
+        b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\nroot")?;
+    check(&router, b"HEAD /api/ HTTP/1.0\r\n\r\n", b"HTTP/1.0 200 OK\r\nConnection: close\r\n\r\n")
+}
