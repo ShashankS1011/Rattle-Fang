@@ -112,6 +112,14 @@ fn health_post(_: &Request, values: &mut RequestValues, response: &mut Response)
     response.add_header(b"X-App-Layer", b"yes").map_err(|_| ApplicationError::Internal)
 }
 
+fn health_app() -> io::Result<App> {
+    let mut app = App::new();
+    app.get(b"/health", health_handler)?;
+    app.use_middleware(health_pre);
+    app.layer(ContextLayer { pre: None, post: Some(health_post) });
+    Ok(app)
+}
+
 fn request_health(client: &mut TcpStream) -> io::Result<()> {
     client.set_write_timeout(Some(Duration::from_secs(5)))?;
     client.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -121,6 +129,36 @@ fn request_health(client: &mut TcpStream) -> io::Result<()> {
     client.read_exact(&mut bytes)?;
     assert_eq!(bytes.as_slice(), expected);
     Ok(())
+}
+
+fn serial_health() -> io::Result<()> {
+    let router = health_app()?.into_router()?;
+    let server = Server::bind("127.0.0.1:0", ServerConfig::default())?;
+    let address = server.local_addr()?;
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| -> io::Result<()> {
+        let client = scope.spawn(|| {
+            let result = (|| -> io::Result<()> {
+                let timeout = Duration::from_secs(5);
+                let start = Instant::now();
+                let mut stream = loop {
+                    match TcpStream::connect_timeout(&address, timeout) {
+                        Ok(stream) => break stream,
+                        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused && start.elapsed() < timeout => {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                };
+                request_health(&mut stream)
+            })();
+            stop.store(true, Ordering::Release);
+            result
+        });
+        let served = server.run_with_router(&router, &stop);
+        client.join().unwrap()?;
+        served
+    })
 }
 
 fn concurrent_clients(address: &SocketAddr) -> io::Result<()> {
@@ -143,10 +181,7 @@ fn concurrent_clients(address: &SocketAddr) -> io::Result<()> {
 }
 
 fn concurrent_app() -> io::Result<()> {
-    let mut app = App::new();
-    app.get(b"/health", health_handler)?;
-    app.use_middleware(health_pre);
-    app.layer(ContextLayer { pre: None, post: Some(health_post) });
+    let app = health_app()?;
     let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     let stop = AtomicBool::new(false);
     thread::scope(|scope| -> io::Result<()> {
@@ -172,6 +207,7 @@ fn concurrent_app() -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     concurrent_app()?;
+    serial_health()?;
     let mut app = App::new();
     app.get(b"/get", handler)?;
     app.post(b"/post", handler)?;
