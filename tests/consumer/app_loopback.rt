@@ -97,11 +97,26 @@ fn limits() -> ConcurrentConfig {
     ConcurrentConfig { workers: 2, queue_capacity: 1, drain_timeout: Duration::ZERO }
 }
 
+fn health_pre(_: &Request, values: &mut RequestValues) -> Result<Option<Response>, ApplicationError> {
+    values.insert(Stage(1)).unwrap();
+    Ok(None)
+}
+
+fn health_handler(_: &Request, values: &mut RequestValues) -> Result<Response, ApplicationError> {
+    assert_eq!(values.get::<Stage>().unwrap().0, 1);
+    Response::no_content()
+}
+
+fn health_post(_: &Request, values: &mut RequestValues, response: &mut Response) -> Result<(), ApplicationError> {
+    assert_eq!(values.get::<Stage>().unwrap().0, 1);
+    response.add_header(b"X-App-Layer", b"yes").map_err(|_| ApplicationError::Internal)
+}
+
 fn request_health(client: &mut TcpStream) -> io::Result<()> {
     client.set_write_timeout(Some(Duration::from_secs(5)))?;
     client.set_read_timeout(Some(Duration::from_secs(5)))?;
     client.write_all(b"GET /health HTTP/1.1\r\nHost:x\r\n\r\n")?;
-    let expected = b"HTTP/1.1 204 No Content\r\n\r\n";
+    let expected = b"HTTP/1.1 204 No Content\r\nX-App-Layer: yes\r\n\r\n";
     let mut bytes = vec![0; expected.len()];
     client.read_exact(&mut bytes)?;
     assert_eq!(bytes.as_slice(), expected);
@@ -129,7 +144,9 @@ fn concurrent_clients(address: &SocketAddr) -> io::Result<()> {
 
 fn concurrent_app() -> io::Result<()> {
     let mut app = App::new();
-    app.get(b"/health", |_, _| Ok(Response::no_content()))?;
+    app.get(b"/health", health_handler)?;
+    app.use_middleware(health_pre);
+    app.layer(ContextLayer { pre: None, post: Some(health_post) });
     let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     let stop = AtomicBool::new(false);
     thread::scope(|scope| -> io::Result<()> {
