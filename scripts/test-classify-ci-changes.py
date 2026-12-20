@@ -99,11 +99,32 @@ class ClassifierTests(unittest.TestCase):
         self.write("README.md", "```rattle\nfn main() { let changed = true; }\n```\n")
         self.assert_outputs(base, self.commit(), "exchange", "consumer", "release")
 
+    def test_readme_indented_consumer_sample_change_fails_safe(self):
+        sample = "fn main() {}\n"
+        self.write("README.md", f"```rattle\n{sample}```\n")
+        base = self.commit()
+        self.write(
+            "README.md",
+            f" ```rattle\nfn main() {{ let changed = true; }}\n```\n\n```rattle\n{sample}```\n",
+        )
+        self.assert_outputs(base, self.commit(), "exchange", "consumer", "release")
+
     def test_readme_sample_fence_change_runs_expensive_checks(self):
         self.write("README.md", "```rattle\nfn main() {}\n```\n")
         base = self.commit()
         self.write("README.md", "```rattle \nfn main() {}\n```\n")
         self.assert_outputs(base, self.commit(), "exchange", "consumer", "release")
+
+    def test_readme_missing_or_invalid_sample_fails_safe(self):
+        missing_base = self.common
+        self.write("README.md", "```rattle\nfn main() {}\n```\n")
+        valid_head = self.commit()
+        self.assert_outputs(missing_base, valid_head, "exchange", "consumer", "release")
+
+        valid_base = valid_head
+        (self.repo / "README.md").write_bytes(b"```rattle\n\xff\n```\n")
+        invalid_head = self.commit()
+        self.assert_outputs(valid_base, invalid_head, "exchange", "consumer", "release")
 
     def test_ambiguous_readme_sample_fails_safe(self):
         self.write("README.md", "```rattle\nfn main() {}\n```\n")

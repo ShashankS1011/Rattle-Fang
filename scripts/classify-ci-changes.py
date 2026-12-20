@@ -40,7 +40,7 @@ def classify(paths):
 
 
 def readme_rattle_sample(revision):
-    """Return the sole fenced Rattle example, or None when it is ambiguous."""
+    """Return the sole sample recognized by the consumer, or None if ambiguous."""
     result = subprocess.run(
         ["git", "show", f"{revision}:README.md"],
         check=False,
@@ -50,32 +50,21 @@ def readme_rattle_sample(revision):
     if result.returncode:
         return None
     try:
-        lines = result.stdout.decode("utf-8").splitlines(keepends=True)
+        text = result.stdout.decode("utf-8")
     except UnicodeDecodeError:
         return None
 
-    samples = []
-    index = 0
-    while index < len(lines):
-        opening = lines[index].rstrip("\r\n")
-        if not opening.startswith("```"):
-            index += 1
-            continue
-        info = opening[3:].strip()
-        closing = index + 1
-        while closing < len(lines):
-            candidate = lines[closing].rstrip("\r\n")
-            if candidate.startswith("```") and not candidate[3:].strip():
-                break
-            closing += 1
-        if closing == len(lines):
-            return None
-        if info.lower() == "rattle":
-            # Keep delimiters exact: the consumer's extraction expects the
-            # repository's literal ```rattle\n fence before building the sample.
-            samples.append("".join(lines[index:closing + 1]))
-        index = closing + 1
-    return samples[0] if len(samples) == 1 else None
+    # Match Path.read_text() newline handling in the consumer before applying
+    # the same literal delimiters used by check-app-example.py.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    marker = "```rattle\n"
+    if text.count(marker) != 1:
+        return None
+
+    sample = text.split(marker, 1)[1].split("```", 1)
+    if len(sample) != 2:
+        return None
+    return marker + sample[0] + "```"
 
 
 def main():
