@@ -395,6 +395,156 @@ fn request_line(line: &[u8]) -> Option<(Version, Request)> {
 struct Fields {
     host: bool,
     length: Option<usize>,
+    transfer: Option<Coding>,
+}
+
+enum Coding { Chunked, Unsupported }
+
+// Both grammars use token names and token or quoted-string values. Keep
+// delimiters inside quoted strings opaque, including escaped quotes.
+struct WireCursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> WireCursor<'a> {
+    fn peek(&self) -> u8 {
+        if self.pos < self.bytes.len() { self.bytes[self.pos] } else { 0 }
+    }
+
+    fn space(&mut self) {
+        while ows(self.peek()) { self.pos += 1; }
+    }
+
+    fn take(&mut self, byte: u8) -> bool {
+        if self.pos == self.bytes.len() || self.bytes[self.pos] != byte { return false; }
+        self.pos += 1;
+        true
+    }
+
+    fn name(&mut self) -> bool {
+        let start = self.pos;
+        while token(self.peek()) { self.pos += 1; }
+        self.pos != start
+    }
+
+    fn value(&mut self) -> bool {
+        if !self.take(b'"') { return self.name(); }
+        while !self.take(b'"') {
+            self.take(b'\\');
+            let b = self.peek();
+            if b != b'\t' && (b < b' ' || b == 127) { return false; }
+            self.pos += 1;
+        }
+        true
+    }
+}
+
+fn transfer_coding(value: &[u8]) -> Option<Coding> {
+    let mut c = WireCursor { bytes: trim_ows(value), pos: 0 };
+    let mut single = true;
+    loop {
+        let start = c.pos;
+        if !c.name() { return None; }
+        let chunked = c.bytes[start..c.pos].eq_ignore_ascii_case(b"chunked");
+        c.space();
+        if chunked {
+            if c.pos != c.bytes.len() { return None; }
+            return Some(if single { Coding::Chunked } else { Coding::Unsupported });
+        }
+        while c.take(b';') {
+            c.space();
+            if !c.name() { return None; }
+            c.space();
+            if !c.take(b'=') { return None; }
+            c.space();
+            if !c.value() { return None; }
+            c.space();
+        }
+        if c.pos == c.bytes.len() { return Some(Coding::Unsupported); }
+        if !c.take(b',') { return None; }
+        c.space();
+        single = false;
+    }
+}
+
+const CHUNK_LINE_LIMIT: usize = 1024;
+const CHUNK_OVERHEAD_LIMIT: usize = 65536;
+
+pub(super) enum ChunkError { Malformed, TooLarge }
+
+fn chunk_size(line: &[u8], left: usize) -> Result<usize, ChunkError> {
+    let mut c = WireCursor { bytes: line, pos: 0 };
+    let mut size: usize = 0;
+    let mut excessive = false;
+    while let Some(digit) = hex(c.peek()) {
+        let digit = digit as usize;
+        if digit > left || size > (left - digit) / 16 { excessive = true; }
+        if !excessive { size = size * 16 + digit; }
+        c.pos += 1;
+    }
+    if c.pos == 0 { return Err(ChunkError::Malformed); }
+    while c.pos < line.len() {
+        c.space();
+        if !c.take(b';') { return Err(ChunkError::Malformed); }
+        c.space();
+        if !c.name() { return Err(ChunkError::Malformed); }
+        let end = c.pos;
+        c.space();
+        if c.take(b'=') {
+            c.space();
+            if !c.value() { return Err(ChunkError::Malformed); }
+        } else {
+            // BWS after a bare name belongs to the next ";" or is invalid.
+            c.pos = end;
+        }
+    }
+    if excessive { Err(ChunkError::TooLarge) } else { Ok(size) }
+}
+
+enum ChunkState { Size, Data(usize), DataCr, DataLf, FinalCr, FinalLf }
+
+pub(super) struct Chunks {
+    state: ChunkState,
+    line: Vec<u8>,
+    overhead: usize,
+}
+
+impl Chunks {
+    pub(super) fn new() -> Self {
+        Self { state: ChunkState::Size, line: Vec::new(), overhead: 0 }
+    }
+
+    // True consumes the final LF, never a byte of the next message.
+    pub(super) fn push(&mut self, b: u8, body: &mut Vec<u8>, limit: usize) -> Result<bool, ChunkError> {
+        if let ChunkState::Data(left) = self.state {
+            body.push(b);
+            self.state = if left == 1 { ChunkState::DataCr } else { ChunkState::Data(left - 1) };
+            return Ok(false);
+        }
+        if self.overhead == CHUNK_OVERHEAD_LIMIT { return Err(ChunkError::TooLarge); }
+        self.overhead += 1;
+        match self.state {
+            ChunkState::Size => {
+                if self.line.len() == CHUNK_LINE_LIMIT { return Err(ChunkError::TooLarge); }
+                if b == b'\n' {
+                    if self.line.pop() != Some(b'\r') { return Err(ChunkError::Malformed); }
+                    let size = chunk_size(&self.line, limit - body.len())?;
+                    self.line.clear();
+                    self.state = if size == 0 { ChunkState::FinalCr } else { ChunkState::Data(size) };
+                } else {
+                    if self.line.ends_with(b"\r") { return Err(ChunkError::Malformed); }
+                    self.line.push(b);
+                }
+            }
+            ChunkState::DataCr if b == b'\r' => self.state = ChunkState::DataLf,
+            ChunkState::DataLf if b == b'\n' => self.state = ChunkState::Size,
+            ChunkState::FinalCr if b == b'\r' => self.state = ChunkState::FinalLf,
+            ChunkState::FinalLf if b == b'\n' => return Ok(true),
+            _ => return Err(ChunkError::Malformed),
+        }
+        Ok(false)
+    }
 }
 
 fn ows(b: u8) -> bool {
@@ -461,7 +611,7 @@ fn valid_host(value: &[u8]) -> bool {
 }
 
 impl Fields {
-    fn accept(&mut self, line: &[u8], headers: &mut Vec<(Vec<u8>, Vec<u8>)>) -> bool {
+    fn accept(&mut self, line: &[u8], headers: &mut Vec<(Vec<u8>, Vec<u8>)>, routed: bool, version: Version) -> bool {
         let Some(colon) = line.iter().position(|b| *b == b':') else { return false };
         let name = &line[..colon];
         let value = &line[colon + 1..];
@@ -474,7 +624,7 @@ impl Fields {
             self.host = true;
         } else if name.eq_ignore_ascii_case(b"content-length") {
             let value = trim_ows(value);
-            if self.length.is_some() || value.is_empty() { return false; }
+            if self.length.is_some() || self.transfer.is_some() || value.is_empty() { return false; }
             let mut length: usize = 0;
             for &b in value {
                 if !b.is_ascii_digit() { return false; }
@@ -483,7 +633,13 @@ impl Fields {
                 if length <= BODY_LIMIT { length = length * 10 + (b - b'0') as usize; }
             }
             self.length = Some(length);
-        } else if name.eq_ignore_ascii_case(b"transfer-encoding") || name.eq_ignore_ascii_case(b"expect")
+        } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
+            if !routed || matches!(version, Version::V10) || self.transfer.is_some() || self.length.is_some() {
+                return false;
+            }
+            let Some(coding) = transfer_coding(value) else { return false };
+            self.transfer = Some(coding);
+        } else if (routed && name.eq_ignore_ascii_case(b"trailer")) || name.eq_ignore_ascii_case(b"expect")
             || name.eq_ignore_ascii_case(b"upgrade") {
             return false;
         }
@@ -497,6 +653,7 @@ pub(super) enum Progress {
     Complete(Version, Request),
     Reject(bool),
     TooLarge(bool),
+    Unsupported(bool),
 }
 
 pub(super) struct Head {
@@ -509,6 +666,10 @@ pub(super) struct Head {
 }
 
 impl Head {
+    pub(super) fn chunked(&self) -> bool {
+        matches!(self.fields.transfer, Some(Coding::Chunked))
+    }
+
     pub(super) fn new(routed: bool, body_limit: usize) -> Self {
         Self { line: Vec::new(), bytes: 0, request: None, routed, body_limit, fields: Fields::default() }
     }
@@ -537,12 +698,16 @@ impl Head {
                 return Progress::Reject(request.method() == b"HEAD");
             }
             let length = self.fields.length.unwrap_or(0);
+            if matches!(self.fields.transfer, Some(Coding::Unsupported)) {
+                return Progress::Unsupported(request.method() == b"HEAD");
+            }
             if length > self.body_limit { return Progress::TooLarge(request.method() == b"HEAD"); }
             request.body.resize(length, 0);
             return Progress::Complete(version, request);
         }
-        if let Some((_, request)) = self.request.as_mut() {
-            if request.headers.len() == HEADER_LIMIT || !self.fields.accept(&self.line, &mut request.headers) {
+        if let Some((version, request)) = self.request.as_mut() {
+            if request.headers.len() == HEADER_LIMIT
+                || !self.fields.accept(&self.line, &mut request.headers, self.routed, *version) {
                 return Progress::Reject(request.method() == b"HEAD");
             }
         } else if let Some(request) = request_line(&self.line) {
@@ -600,6 +765,10 @@ pub(super) fn bad_request(is_head: bool) -> Option<Vec<u8>> {
 
 pub(super) fn too_large(is_head: bool) -> Option<Vec<u8>> {
     serialize(Version::V10, b"413 Content Too Large", &[], b"Content Too Large\n", is_head, false)
+}
+
+pub(super) fn unsupported(is_head: bool) -> Option<Vec<u8>> {
+    serialize(Version::V10, b"501 Not Implemented", &[], b"Not Implemented\n", is_head, false)
 }
 
 pub(super) fn application_error(version: Version, error: ApplicationError, is_head: bool) -> Option<Vec<u8>> {
@@ -715,6 +884,72 @@ fn configured_cap_follows_head_validation_and_precedes_body_read() {
         Progress::Complete(_, _)));
 }
 
+#[cfg(test)]
+fn decode_chunks(wire: &[u8], limit: usize) -> Result<Option<Vec<u8>>, ChunkError> {
+    let mut body = Vec::new();
+    let mut chunks = Chunks::new();
+    for (index, &b) in wire.iter().enumerate() {
+        if chunks.push(b, &mut body, limit)? {
+            assert_eq!(index + 1, wire.len());
+            return Ok(Some(body));
+        }
+    }
+    Ok(None)
+}
+
+#[test]
+fn chunk_sizes_and_delimiters_are_strict() {
+    let malformed: &[&[u8]] = &[b"+1\r\n", b"-1\r\n", b"0x1\r\n", b" 1\r\n", b"1 \r\n",
+        b"\r\n", b"1\n", b"1\rx", b"1;\r\n", b"1;a= \r\n", b"1;a \r\n", b"1;a=bad/value\r\n",
+        b"1;a=\"\x7f\"\r\n", b"1;a=\"\\\x01\"\r\n", b"1;a=\"\\\"\r\n", b"1;a=\"x\"y\r\n",
+        b"1\r\nax", b"1\r\na\rx", b"0\r\nprivate: x\r\n", b"0\r\n\n", b"0\r\n\rX"];
+    for &wire in malformed {
+        assert!(matches!(decode_chunks(wire, BODY_LIMIT), Err(ChunkError::Malformed)));
+    }
+    let valid = b"02 \t; \ta\t = \"\\\"\xff,;\\\\\";b=c;d\r\n\x00\xff\r\n000;end=\"\"\r\n\r\n";
+    for end in 0..valid.len() {
+        assert!(matches!(decode_chunks(&valid[..end], 2), Ok(None)));
+    }
+    let Ok(Some(body)) = decode_chunks(valid, 2) else { panic!("expected decoded bytes") };
+    assert_eq!(body.as_slice(), b"\x00\xff");
+    assert!(matches!(decode_chunks(b"0\r\n\r\n", 0), Ok(Some(_))));
+    let oversized: &[&[u8]] = &[b"3\r\n", b"2\r\nok\r\n1\r\n", b"fffffffffffffffff\r\n"];
+    for &wire in oversized {
+        assert!(matches!(decode_chunks(wire, 2), Err(ChunkError::TooLarge)));
+    }
+    let mut full = b"10000\r\n".to_vec();
+    let end = full.len() + BODY_LIMIT;
+    full.resize(end, b'x');
+    full.extend_from_slice(b"\r\n0\r\n\r\n");
+    let Ok(Some(body)) = decode_chunks(&full, BODY_LIMIT) else { panic!("expected maximum body") };
+    assert_eq!(body.len(), BODY_LIMIT);
+    assert!(matches!(decode_chunks(b"10001\r\n", BODY_LIMIT), Err(ChunkError::TooLarge)));
+}
+
+#[test]
+fn chunk_line_and_aggregate_limits_include_wire_delimiters_only() {
+    for extra in 0..2 {
+        let mut line = b"0;".to_vec();
+        line.resize(1022 + extra, b'x');
+        line.extend_from_slice(b"\r\n\r\n");
+        let result = decode_chunks(&line, 0);
+        if extra == 0 { assert!(matches!(result, Ok(Some(_)))); }
+        else { assert!(matches!(result, Err(ChunkError::TooLarge))); }
+
+        // 13,106 one-byte chunks cost 65,530 framing bytes; the empty
+        // final chunk with two zero digits costs exactly six more.
+        let mut wire = Vec::new();
+        for _ in 0..13106 { wire.extend_from_slice(b"1\r\nx\r\n"); }
+        if extra != 0 { wire.push(b'0'); }
+        wire.extend_from_slice(b"00\r\n\r\n");
+        let result = decode_chunks(&wire, 13106);
+        if extra == 0 {
+            let Ok(Some(body)) = result else { panic!("expected exact overhead limit") };
+            assert_eq!(body.len(), 13106);
+        } else { assert!(matches!(result, Err(ChunkError::TooLarge))); }
+    }
+}
+
 #[test]
 fn raw_target_is_not_decoded_or_normalized() {
     let result = parse(b"GET /a/../%2F?x=/?%20 HTTP/1.1\r\nHost:test\r\n\r\n");
@@ -779,7 +1014,7 @@ fn field_value_bytes() {
     for byte in 0u8..=255 {
         let mut fields = Fields::default();
         let line = [b'X', b':', b'a', byte, b'z'];
-        assert_eq!(fields.accept(&line, &mut Vec::new()), byte == 9 || (byte >= 32 && byte < 127));
+        assert_eq!(fields.accept(&line, &mut Vec::new(), false, Version::V10), byte == 9 || (byte >= 32 && byte < 127));
     }
     assert!(matches!(parse(b"GET / HTTP/1.1\r\nHost: \texample.test\t \r\nContent-Length: \t00 \t\r\n\r\n"),
         Progress::Complete(Version::V11, _)));

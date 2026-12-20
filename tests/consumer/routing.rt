@@ -33,6 +33,12 @@ fn gone(request: &Request) -> Result<Response, RequestError> {
 
 fn inspect_body(request: &Request) -> Result<Response, RequestError> {
     let body = request.body();
+    if request.path() == b"/chunks" {
+        let fields = request.header_values(b"Transfer-Encoding");
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0], b"ChUnKeD");
+        assert!(request.header_values(b"Content-Length").is_empty());
+    }
     if request.path() == b"/max" {
         assert_eq!(body.len(), 65536);
         for (i, &byte) in body.iter().enumerate() {
@@ -120,6 +126,7 @@ fn check_middleware() -> io::Result<()> {
 fn check_bodies() -> io::Result<()> {
     let routes = [
         Route::new(b"POST", b"/small", inspect_body).unwrap(),
+        Route::new(b"POST", b"/chunks", inspect_body).unwrap(),
         Route::new(b"POST", b"/max", inspect_body).unwrap(),
     ];
     let ok = b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
@@ -129,6 +136,40 @@ fn check_bodies() -> io::Result<()> {
     check(&routes, &request, ok)?;
 
     let never: &[Middleware] = &[unreachable_middleware];
+    check(&routes, b"POST /chunks HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:\tChUnKeD \r\n\r\n2;tag\r\n\x00\xff\r\n2\r\n\r\n\r\n0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;
+    let bad_fields: &[&[u8]] = &[b"Transfer-Encoding:", b"Transfer-Encoding:chunked;foo=bar",
+        b"Transfer-Encoding:chunked, gzip", b"Transfer-Encoding:chunked,chunked", b"Transfer-Encoding:gzip,",
+        b"Transfer-Encoding:gzip; p", b"Transfer-Encoding:gzip; p=\"broken", b"Transfer-Encoding:gzip\r\nTransfer-Encoding:chunked",
+        b"Transfer-Encoding:chunked\r\nContent-Length:0", b"Content-Length:0\r\nTransfer-Encoding:chunked",
+        b"Trailer:", b"Transfer-Encoding:chunked\r\nTrailer:X", b"Transfer-Encoding:gzip\r\nUpgrade:private",
+        b"Transfer-Encoding:chunked\r\nExpect:100-continue", b"Transfer-Encoding:gzip\r\nHost:y"];
+    for &fields in bad_fields {
+        let mut wire = b"POST /small HTTP/1.1\r\nHost:x\r\n".to_vec();
+        wire.extend_from_slice(fields);
+        wire.extend_from_slice(b"\r\n\r\n");
+        exchange(&routes, Some(never), &wire, BAD)?;
+    }
+    let unsupported: &[&[u8]] = &[b"gzip", b"private; p=\"a,b\", ChUnKeD"];
+    for &value in unsupported {
+        let mut wire = b"POST /small HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:".to_vec();
+        wire.extend_from_slice(value);
+        wire.extend_from_slice(b"\r\n\r\n");
+        exchange(&routes, Some(never), &wire,
+            b"HTTP/1.0 501 Not Implemented\r\nConnection: close\r\nContent-Length: 16\r\n\r\nNot Implemented\n")?;
+    }
+    check(&routes, b"HEAD /small HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:private\r\n\r\n",
+        b"HTTP/1.0 501 Not Implemented\r\nConnection: close\r\n\r\n")?;
+    check(&routes, b"HEAD /small HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n\r\n0\r\nsecret:x\r\n",
+        b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\n\r\n")?;
+    check(&routes, b"HEAD /small HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n\r\n10001\r\n",
+        b"HTTP/1.0 413 Content Too Large\r\nConnection: close\r\n\r\n")?;
+    let chunks = b"2;ext=\"quoted\"\r\nxy\r\n0\r\n\r\n";
+    for end in 0..chunks.len() {
+        let mut wire = b"POST /small HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n\r\n".to_vec();
+        wire.extend_from_slice(&chunks[..end]);
+        exchange(&routes, Some(never), &wire, b"")?;
+    }
     exchange(&routes, Some(never), b"POST /small HTTP/1.0\r\nContent-Length:4\r\n\r\nabc", b"")?;
     exchange(&routes, Some(never), b"POST /small HTTP/1.0\r\nContent-Length:65537\r\n\r\n",
         b"HTTP/1.0 413 Content Too Large\r\nConnection: close\r\nContent-Length: 18\r\n\r\nContent Too Large\n")?;

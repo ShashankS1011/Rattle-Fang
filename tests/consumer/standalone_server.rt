@@ -44,6 +44,11 @@ fn private(_: &Request) -> Result<Response, RequestError> {
 
 fn exercise_clients(address: &SocketAddr) -> io::Result<()> {
     check(address, b"POST /echo HTTP/1.0\r\nContent-Length:2\r\n\r\nok", OK)?;
+    check(address, b"POST /echo HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n\r\n1\r\no\r\n1\r\nk\r\n0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok")?;
+    check(address, b"POST /echo HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n\r\n2\r\nok\r\n1\r\n",
+        b"HTTP/1.0 413 Content Too Large\r\nConnection: close\r\nContent-Length: 18\r\n\r\nContent Too Large\n")?;
+    check(address, b"POST /echo HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n\r\n2\r\nx", b"")?;
     // The first disallowed length is rejected using just the head.
     check(address, b"POST /echo HTTP/1.0\r\nContent-Length:3\r\n\r\n",
         b"HTTP/1.0 413 Content Too Large\r\nConnection: close\r\nContent-Length: 18\r\n\r\nContent Too Large\n")?;
@@ -133,10 +138,10 @@ fn serve_until_admitted_stop() -> io::Result<()> {
     })
 }
 
-fn trickle_request_until_total_read_timeout(address: &SocketAddr) -> io::Result<()> {
+fn trickle_request_until_total_read_timeout(address: &SocketAddr, start: &[u8], progress: &[u8]) -> io::Result<()> {
     let mut client = connect(address)?;
-    client.write_all(b"G")?;
-    for &byte in b"ET /xy" {
+    client.write_all(start)?;
+    for &byte in progress {
         thread::sleep(Duration::from_millis(150));
         client.write_all(&[byte])?;
     }
@@ -156,7 +161,9 @@ fn serve_until_total_read_timeout() -> io::Result<()> {
     let stop = AtomicBool::new(false);
     thread::scope(|scope| -> io::Result<()> {
         let client = scope.spawn(|| {
-            let result = trickle_request_until_total_read_timeout(&address);
+            let result = trickle_request_until_total_read_timeout(&address, b"G", b"ET /xy")
+                .and_then(|_| trickle_request_until_total_read_timeout(&address,
+                    b"POST / HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n\r\n", b"4\r\nabc"));
             stop.store(true, Ordering::Release);
             result
         });
@@ -305,6 +312,10 @@ fn prefix(stream: &mut TcpStream, expected: &[u8]) -> io::Result<()> {
 }
 
 fn persistent_clients(address: &SocketAddr, compiled: bool) -> io::Result<()> {
+    let mut mixed = connect(address)?;
+    mixed.write_all(b"POST /echo HTTP/1.1\r\nHost:x\r\nContent-Length:1\r\n\r\naPOST /echo HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n\r\n2\r\nb\x00\r\n0\r\n\r\nPOST /echo HTTP/1.1\r\nHost:x\r\nContent-Length:1\r\n\r\nc")?;
+    prefix(&mut mixed, b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\naHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nb\x00HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 1\r\n\r\nc")?;
+    closed_without_response(&mut mixed)?;
     let mut client = connect(address)?;
     client.write_all(GET11)?;
     prefix(&mut client, EMPTY11)?;
@@ -328,6 +339,7 @@ fn persistent_clients(address: &SocketAddr, compiled: bool) -> io::Result<()> {
         (b"GET /echo HTTP/1.0\r\nProxy-Connection: keep-alive\r\n\r\n", b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"),
         (b"GET /echo HTTP/1.1\r\nHost:x\r\nConnection: Keep-Alive, CLOSE\r\n\r\n", CLOSE11),
         (b"invalid\r\n", b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n"),
+        (b"POST /echo HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n\r\n0\r\nX:private\r\n\r\n", b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 12\r\n\r\nBad Request\n"),
         (b"POST /echo HTTP/1.1\r\nHost:x\r\nContent-Length: 5\r\n\r\n", b"HTTP/1.0 413 Content Too Large\r\nConnection: close\r\nContent-Length: 18\r\n\r\nContent Too Large\n"),
     ];
     for &(request, expected) in cases {
