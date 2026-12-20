@@ -249,6 +249,10 @@ Every implementation task requires proof-enabled checks on GitHub-hosted `ubuntu
   - **Dependencies:** FANG-014, FANG-016, FANG-017, FANG-018, FANG-020.
   - **Acceptance:** A proof-enabled downstream target compiles and runs the exact documented minimal example; a separate loopback consumer test covers method helpers/custom methods, nested groups, middleware order and early/error behavior, state isolation, misses/parser bypass, response helpers/limits, HEAD and 204 framing, and normal startup failures. Preserve close-after-one low-level APIs. Run named root, consumer, docs, package, and extracted-archive checks on the pinned hosted Linux toolchain. Update README and getting-started/design/status documentation only with behavior verified by those checks.
 
+- [ ] **FANG-029: Wake idle acceptors on listener events** — In progress
+  - **Scope:** Use the pinned Linux `poll` wrapper only to schedule nonblocking accept retries in serial and concurrent servers. Preserve bounded idle stop observation, listener ownership, queue transitions and the public API.
+  - **Acceptance:** Proof-enabled hosted tests cover timeout, interrupted and spurious wakes, invalid descriptors, fatal errors and stop; existing loopback and shutdown-ordering checks pass.
+
 ## MVP non-goals
 
 - Production readiness or support guarantees for Fang or Rattle.
