@@ -138,11 +138,12 @@ fn serve_until_admitted_stop() -> io::Result<()> {
     })
 }
 
-fn trickle_request_until_total_read_timeout(address: &SocketAddr, start: &[u8], progress: &[u8]) -> io::Result<()> {
+fn trickle_request_until_total_read_timeout(address: &SocketAddr, start: &[u8], progress: &[u8],
+    interval: Duration) -> io::Result<()> {
     let mut client = connect(address)?;
     client.write_all(start)?;
     for &byte in progress {
-        thread::sleep(Duration::from_millis(150));
+        thread::sleep(interval);
         client.write_all(&[byte])?;
     }
 
@@ -155,15 +156,17 @@ fn trickle_request_until_total_read_timeout(address: &SocketAddr, start: &[u8], 
 fn serve_until_total_read_timeout() -> io::Result<()> {
     let mut config = ServerConfig::default();
     config.idle_timeout = Duration::from_secs(2);
-    config.read_timeout = Duration::from_millis(1200);
+    config.read_timeout = Duration::from_millis(1600);
     let server = Server::bind(LOOPBACK, config)?;
     let address = server.local_addr()?;
     let stop = AtomicBool::new(false);
     thread::scope(|scope| -> io::Result<()> {
         let client = scope.spawn(|| {
-            let result = trickle_request_until_total_read_timeout(&address, b"G", b"ET /xy")
+            let result = trickle_request_until_total_read_timeout(
+                &address, b"G", b"ET /xy1234", Duration::from_millis(150))
                 .and_then(|_| trickle_request_until_total_read_timeout(&address,
-                    b"POST / HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n\r\n", b"4\r\nabc"));
+                    b"POST / HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n",
+                    b"\r\n4\r\nab", Duration::from_millis(200)));
             stop.store(true, Ordering::Release);
             result
         });

@@ -139,7 +139,8 @@ fn check_bodies() -> io::Result<()> {
     check(&routes, b"POST /chunks HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:\tChUnKeD \r\n\r\n2;tag\r\n\x00\xff\r\n2\r\n\r\n\r\n0\r\n\r\n",
         b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;
     let bad_fields: &[&[u8]] = &[b"Transfer-Encoding:", b"Transfer-Encoding:chunked;foo=bar",
-        b"Transfer-Encoding:chunked, gzip", b"Transfer-Encoding:chunked,chunked", b"Transfer-Encoding:gzip,",
+        b"Transfer-Encoding:chunked, gzip", b"Transfer-Encoding:chunked,chunked", b"Transfer-Encoding:gzip",
+        b"Transfer-Encoding:gzip,",
         b"Transfer-Encoding:gzip; p", b"Transfer-Encoding:gzip; p=\"broken", b"Transfer-Encoding:gzip\r\nTransfer-Encoding:chunked",
         b"Transfer-Encoding:chunked\r\nContent-Length:0", b"Content-Length:0\r\nTransfer-Encoding:chunked",
         b"Trailer:", b"Transfer-Encoding:chunked\r\nTrailer:X", b"Transfer-Encoding:gzip\r\nUpgrade:private",
@@ -150,7 +151,7 @@ fn check_bodies() -> io::Result<()> {
         wire.extend_from_slice(b"\r\n\r\n");
         exchange(&routes, Some(never), &wire, BAD)?;
     }
-    let unsupported: &[&[u8]] = &[b"gzip", b"private; p=\"a,b\", ChUnKeD"];
+    let unsupported: &[&[u8]] = &[b"private; p=\"a,b\", ChUnKeD"];
     for &value in unsupported {
         let mut wire = b"POST /small HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:".to_vec();
         wire.extend_from_slice(value);
@@ -159,6 +160,8 @@ fn check_bodies() -> io::Result<()> {
             b"HTTP/1.0 501 Not Implemented\r\nConnection: close\r\nContent-Length: 16\r\n\r\nNot Implemented\n")?;
     }
     check(&routes, b"HEAD /small HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:private\r\n\r\n",
+        b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\n\r\n")?;
+    check(&routes, b"HEAD /small HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:private,chunked\r\n\r\n0\r\n\r\n",
         b"HTTP/1.0 501 Not Implemented\r\nConnection: close\r\n\r\n")?;
     check(&routes, b"HEAD /small HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n\r\n0\r\nsecret:x\r\n",
         b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\n\r\n")?;

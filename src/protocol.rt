@@ -57,7 +57,7 @@ impl Request {
     /// Return the original validated origin-form target, including any query.
     pub fn target(&self) -> &[u8] { &self.target }
 
-    /// Borrow the exact declared body bytes; absent or zero length yields an empty slice.
+    /// Borrow request body bytes. Chunked framing is decoded; absent or zero length yields an empty slice.
     pub fn body(&self) -> &[u8] { &self.body }
 
     /// Validate one JSON document after checking its single Content-Type field.
@@ -461,7 +461,9 @@ fn transfer_coding(value: &[u8]) -> Option<Coding> {
             if !c.value() { return None; }
             c.space();
         }
-        if c.pos == c.bytes.len() { return Some(Coding::Unsupported); }
+        // A request without final chunked framing has no supported message
+        // boundary and is malformed, even when its coding syntax is valid.
+        if c.pos == c.bytes.len() { return None; }
         if !c.take(b',') { return None; }
         c.space();
         single = false;
