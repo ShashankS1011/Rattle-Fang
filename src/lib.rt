@@ -3,17 +3,18 @@
 mod json;
 mod protocol;
 mod routing;
+mod server;
 
 pub use crate::json::{quote_json_string, JsonError, JsonText};
 pub use crate::protocol::{Request, Response, Status};
 pub use crate::routing::{Middleware, RequestError, Route, RouteGroup, Router, RouterBuilder};
+pub use crate::server::{Server, ServerConfig};
 
 use crate::protocol::{Head, Progress};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
-const BUDGET_SECONDS: u64 = 5;
 const BODY_LIMIT: usize = 65536;
 
 fn hex(b: u8) -> Option<u8> {
@@ -25,22 +26,22 @@ fn hex(b: u8) -> Option<u8> {
     }
 }
 
-fn remaining(start: Instant) -> Option<Duration> {
+fn remaining(start: Instant, total: Duration, per_call: Duration) -> Option<Duration> {
     let elapsed = Instant::try_now().ok()?.checked_duration_since(start)?;
-    budget_left(elapsed)
+    budget_left(elapsed, total, per_call)
 }
 
-fn budget_left(elapsed: Duration) -> Option<Duration> {
-    let left = Duration::from_secs(BUDGET_SECONDS).checked_sub(elapsed)?;
-    if left == Duration::ZERO { None } else { Some(left) }
+fn budget_left(elapsed: Duration, total: Duration, per_call: Duration) -> Option<Duration> {
+    let left = total.checked_sub(elapsed)?;
+    if left == Duration::ZERO { None } else { Some(left.min(per_call)) }
 }
 
 // A rejected head has a response; EOF and transport failures do not.
-fn read_request(stream: &mut TcpStream, start: Instant, routed: bool) -> Option<Progress> {
-    let mut head = Head::new(routed);
+fn read_request(stream: &mut TcpStream, start: Instant, routed: bool, config: &ServerConfig) -> Option<Progress> {
+    let mut head = Head::new(routed, config.request_body_limit);
     let mut buf = [0; 1024];
     loop {
-        stream.set_read_timeout(Some(remaining(start)?)).ok()?;
+        stream.set_read_timeout(Some(remaining(start, config.read_timeout, config.idle_timeout)?)).ok()?;
         let n = stream.read(&mut buf).ok()?;
         if n == 0 { return None; }
         for i in 0..n {
@@ -54,12 +55,11 @@ fn read_request(stream: &mut TcpStream, start: Instant, routed: bool) -> Option<
                         offset += 1;
                     }
                     while offset < request.body.len() {
-                        stream.set_read_timeout(Some(remaining(start)?)).ok()?;
+                        stream.set_read_timeout(Some(remaining(start, config.read_timeout, config.idle_timeout)?)).ok()?;
                         let count = stream.read(&mut request.body[offset..]).ok()?;
                         if count == 0 { return None; }
                         offset += count;
                     }
-                    remaining(start)?;
                     return Some(Progress::Complete(version, request));
                 }
                 decision => return Some(decision),
@@ -74,14 +74,14 @@ enum Service<'a> {
     Compiled(&'a Router),
 }
 
-fn exchange(mut stream: TcpStream, start: Instant, service: Service) -> Option<()> {
-    let decision = read_request(&mut stream, start, !matches!(&service, Service::Fixed))?;
-    remaining(start)?;
+fn exchange(mut stream: TcpStream, start: Instant, service: &Service, config: &ServerConfig) -> Option<()> {
+    let decision = read_request(&mut stream, start, !matches!(service, Service::Fixed), config)?;
+    remaining(start, config.read_timeout, config.idle_timeout)?;
     let wire = match decision {
         Progress::Complete(version, mut request) => {
             let result = match service {
-                Service::Exact(routes, chain) => Some(routing::dispatch(routes, chain, &request)),
-                Service::Compiled(router) => Some(router.dispatch(&mut request)),
+                Service::Exact(routes, chain) => Some(routing::dispatch(routes, chain, &request, config.response_body_limit)),
+                Service::Compiled(router) => Some(router.dispatch(&mut request, config.response_body_limit)),
                 Service::Fixed => None,
             };
             match result {
@@ -97,20 +97,30 @@ fn exchange(mut stream: TcpStream, start: Instant, service: Service) -> Option<(
     let write_start = Instant::try_now().ok()?;
     let mut offset = 0;
     while offset < wire.len() {
-        stream.set_write_timeout(Some(remaining(write_start)?)).ok()?;
+        stream.set_write_timeout(Some(remaining(write_start, config.write_timeout, config.write_timeout)?)).ok()?;
         let n = stream.write(&wire[offset..]).ok()?;
         if n == 0 { return None; }
         offset += n;
-        remaining(write_start)?;
+        remaining(write_start, config.write_timeout, config.write_timeout)?;
     }
     Some(())
 }
 
 #[test]
 fn deadline_includes_elapsed_time() {
-    assert_eq!(budget_left(Duration::from_millis(4999)), Some(Duration::from_millis(1)));
-    assert_eq!(budget_left(Duration::from_secs(5)), None);
-    assert_eq!(budget_left(Duration::from_secs(6)), None);
+    let total = Duration::from_secs(5);
+    let idle = Duration::from_secs(1);
+    assert_eq!(budget_left(Duration::ZERO, total, idle), Some(idle));
+    assert_eq!(budget_left(Duration::from_millis(4999), total, idle), Some(Duration::from_millis(1)));
+    assert_eq!(budget_left(total, total, idle), None);
+    assert_eq!(budget_left(Duration::from_secs(6), total, idle), None);
+}
+
+#[test]
+fn write_deadline_is_an_independent_total_budget() {
+    let write = Duration::from_secs(3);
+    assert_eq!(budget_left(Duration::from_secs(2), write, write), Some(Duration::from_secs(1)));
+    assert_eq!(budget_left(write, write, write), None);
 }
 
 /// Accept one connection and send the fixed response for a complete, valid GET.
@@ -174,7 +184,7 @@ pub fn serve_one_with_router(listener: &TcpListener, router: &Router) -> io::Res
 fn accept_one(listener: &TcpListener, service: Service) -> io::Result<()> {
     let (stream, _) = listener.accept()?;
     if let Ok(start) = Instant::try_now() {
-        let _ = exchange(stream, start, service);
+        let _ = exchange(stream, start, &service, &ServerConfig::default());
     }
     Ok(())
 }

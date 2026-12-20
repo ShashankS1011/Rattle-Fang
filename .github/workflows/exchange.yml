@@ -55,3 +55,7 @@ jobs:
         working-directory: tests/consumer
         run: |
           bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:health_example_test
+      - name: Test the standalone server lifecycle from the consumer
+        working-directory: tests/consumer
+        run: |
+          bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:standalone_server_test

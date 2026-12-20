@@ -30,10 +30,10 @@ impl Route {
     }
 }
 
-pub(super) fn dispatch(routes: &[Route], middleware: &[Middleware], request: &Request) -> Result<Response, RequestError> {
+pub(super) fn dispatch(routes: &[Route], middleware: &[Middleware], request: &Request, response_limit: usize) -> Result<Response, RequestError> {
     for route in routes {
         if route.method.as_slice() == request.method() && route.path.as_slice() == request.path() {
-            return invoke(middleware, route.handler, request);
+            return invoke(middleware, route.handler, request)?.within_limit(response_limit);
         }
     }
     not_found()
@@ -238,7 +238,7 @@ pub struct Router {
 }
 
 impl Router {
-    pub(super) fn dispatch(&self, request: &mut Request) -> Result<Response, RequestError> {
+    pub(super) fn dispatch(&self, request: &mut Request, response_limit: usize) -> Result<Response, RequestError> {
         let mut winner: Option<&Entry> = None;
         for entry in &self.entries {
             if entry.method.as_slice() == request.method() && entry.matches(request.path(), None) {
@@ -249,7 +249,7 @@ impl Router {
             let mut captures = Vec::new();
             entry.matches(request.path(), Some(&mut captures));
             request.captures = captures;
-            return invoke(&entry.middleware, entry.handler, request);
+            return invoke(&entry.middleware, entry.handler, request)?.within_limit(response_limit);
         }
         let mut allow = Vec::new();
         let mut last: &[u8] = &[];

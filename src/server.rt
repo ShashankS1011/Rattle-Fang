@@ -1,0 +1,153 @@
+use crate::{exchange, Middleware, Route, Router, Service, BODY_LIMIT};
+use std::io;
+use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const MAX_TIMEOUT_SECONDS: u64 = 86400;
+const ENONET: i32 = 64;
+const EPROTO: i32 = 71;
+const ENOPROTOOPT: i32 = 92;
+const EOPNOTSUPP: i32 = 95;
+const ENETDOWN: i32 = 100;
+const ENETUNREACH: i32 = 101;
+const ECONNABORTED: i32 = 103;
+const EHOSTDOWN: i32 = 112;
+const EHOSTUNREACH: i32 = 113;
+
+/// Per-connection limits. Both byte caps must be in 1..=65536. Timeouts
+/// must be positive and no longer than 24 hours.
+/// Defaults: 65,536 bytes for each cap and five seconds for each timeout.
+pub struct ServerConfig {
+    pub request_body_limit: usize,
+    pub response_body_limit: usize,
+    /// Maximum inactivity during a blocking receive.
+    pub idle_timeout: Duration,
+    /// Total budget for receiving the complete request from accept.
+    pub read_timeout: Duration,
+    /// Separate total budget for writing the prepared response.
+    pub write_timeout: Duration,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        let timeout = Duration::from_secs(5);
+        Self { request_body_limit: BODY_LIMIT, response_body_limit: BODY_LIMIT,
+            idle_timeout: timeout, read_timeout: timeout, write_timeout: timeout }
+    }
+}
+
+impl ServerConfig {
+    fn validate(&self) -> io::Result<()> {
+        for limit in [self.request_body_limit, self.response_body_limit] {
+            if limit == 0 || limit > BODY_LIMIT { return Err(io::ErrorKind::InvalidInput.into()); }
+        }
+        for timeout in [self.idle_timeout, self.read_timeout, self.write_timeout] {
+            if timeout.is_zero() || timeout > Duration::from_secs(MAX_TIMEOUT_SECONDS) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An owned listener for serial, close-after-one exchanges. No worker threads.
+pub struct Server {
+    listener: TcpListener,
+    config: ServerConfig,
+}
+
+impl Server {
+    /// Validate before resolving/binding the explicit address. Port zero requests
+    /// an OS-assigned port. Bind and nonblocking setup failures are returned.
+    pub fn bind<A: ToSocketAddrs>(address: A, config: ServerConfig) -> io::Result<Self> {
+        config.validate()?;
+        let listener = TcpListener::bind(address)?;
+        listener.set_nonblocking(true)?;
+        Ok(Self { listener, config })
+    }
+
+    /// Return the bound address, including the actual port after binding port zero.
+    pub fn local_addr(&self) -> io::Result<SocketAddr> { self.listener.local_addr() }
+
+    /// Serve exact routes and ordered middleware. Set `stop` to true and never
+    /// reset it. While idle the loop checks about every 10 ms, scheduler permitting.
+    /// A concurrent stop may admit one exchange. Active I/O and synchronous
+    /// callbacks are not interrupted; there is no hard stop deadline or queue drain.
+    /// On return the listener is dropped. Known Linux pending-connection errors
+    /// retry; other accept and poll-sleep failures propagate.
+    pub fn run(self, routes: &[Route], middleware: &[Middleware], stop: &AtomicBool) -> io::Result<()> {
+        self.serve(Service::Exact(routes, middleware), stop)
+    }
+
+    /// Same lifecycle as `run`, with compiled patterns and group middleware.
+    pub fn run_with_router(self, router: &Router, stop: &AtomicBool) -> io::Result<()> {
+        self.serve(Service::Compiled(router), stop)
+    }
+
+    fn serve(self, service: Service, stop: &AtomicBool) -> io::Result<()> {
+        const POLL_MILLIS: u64 = 10;
+        while !stop.load(Ordering::Acquire) {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    let start = Instant::try_now()?;
+                    if stop.load(Ordering::Acquire) { break; }
+                    let _ = exchange(stream, start, &service, &self.config);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    thread::try_sleep(Duration::from_millis(POLL_MILLIS))?;
+                }
+                Err(error) if retry_accept(&error) => (),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn retry_accept(error: &io::Error) -> bool {
+    // Rattle retries Interrupted internally. Preserve raw codes because several
+    // Linux pending-connection errors map to ErrorKind::Uncategorized.
+    matches!(error.raw_os_error(),
+        Some(ENONET | EPROTO | ENOPROTOOPT | EOPNOTSUPP | ENETDOWN
+            | ENETUNREACH | ECONNABORTED | EHOSTDOWN | EHOSTUNREACH))
+}
+
+#[test]
+fn configuration_rejects_out_of_range_limits() {
+    let mut config = ServerConfig::default();
+    assert!(config.validate().is_ok());
+    for bad in [0, BODY_LIMIT + 1] {
+        config.request_body_limit = bad;
+        assert!(config.validate().is_err());
+        config.request_body_limit = 1;
+        config.response_body_limit = bad;
+        assert!(config.validate().is_err());
+        config.response_body_limit = 1;
+    }
+    assert!(ServerConfig {
+        idle_timeout: Duration::from_secs(MAX_TIMEOUT_SECONDS),
+        ..ServerConfig::default()
+    }.validate().is_ok());
+    for bad in [Duration::ZERO, Duration::from_secs(MAX_TIMEOUT_SECONDS) + Duration::from_nanos(1)] {
+        config.idle_timeout = bad;
+        assert!(config.validate().is_err());
+        config.idle_timeout = Duration::from_millis(1);
+        config.read_timeout = bad;
+        assert!(config.validate().is_err());
+        config.read_timeout = Duration::from_millis(1);
+        config.write_timeout = bad;
+        assert!(config.validate().is_err());
+        config.write_timeout = Duration::from_millis(1);
+    }
+    assert!(config.validate().is_ok());
+}
+
+#[test]
+fn retry_only_pending_connection_accept_errors() {
+    assert!(retry_accept(&io::Error::from_raw_os_error(EPROTO)));
+    assert!(retry_accept(&io::Error::from_raw_os_error(ECONNABORTED)));
+    assert!(!retry_accept(&io::Error::from_raw_os_error(24))); // EMFILE
+    assert!(!retry_accept(&io::Error::from(io::ErrorKind::AddrInUse)));
+}
