@@ -10,6 +10,7 @@ The bounded HTTP exchange, routing, middleware, and one-shot example are verifie
 | [Project plan](../PLAN.md) | MVP, framework feature-parity matrix, tasks, dependencies, and acceptance criteria. |
 | [Status](STATUS.md) | Factual current state of the repository and planned work. |
 | [Getting started](GETTING_STARTED.md) | Run the checkout-based health endpoint example in hosted CI. |
+| [Benchmarks](benchmarks.md) | Fang vs. Gin loopback methodology, hosted reproduction, and verified results status. |
 | [Design direction](DESIGN.md) | Planned purpose, target qualities, feature areas, and non-goals. |
 | [Project standards](../AGENTS.md) | Engineering, review, and CI standards. |
 | [Contributor guide](../CONTRIBUTING.md) | Branch, commit, pull request, and merge workflow. |
