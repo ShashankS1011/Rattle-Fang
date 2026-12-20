@@ -99,6 +99,12 @@ class ClassifierTests(unittest.TestCase):
         self.write("README.md", "```rattle\nfn main() { let changed = true; }\n```\n")
         self.assert_outputs(base, self.commit(), "exchange", "consumer", "release")
 
+    def test_readme_sample_fence_change_runs_expensive_checks(self):
+        self.write("README.md", "```rattle\nfn main() {}\n```\n")
+        base = self.commit()
+        self.write("README.md", "```rattle \nfn main() {}\n```\n")
+        self.assert_outputs(base, self.commit(), "exchange", "consumer", "release")
+
     def test_ambiguous_readme_sample_fails_safe(self):
         self.write("README.md", "```rattle\nfn main() {}\n```\n")
         base = self.commit()

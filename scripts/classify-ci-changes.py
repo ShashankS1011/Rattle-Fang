@@ -71,7 +71,9 @@ def readme_rattle_sample(revision):
         if closing == len(lines):
             return None
         if info.lower() == "rattle":
-            samples.append("".join(lines[index + 1:closing]))
+            # Keep delimiters exact: the consumer's extraction expects the
+            # repository's literal ```rattle\n fence before building the sample.
+            samples.append("".join(lines[index:closing + 1]))
         index = closing + 1
     return samples[0] if len(samples) == 1 else None
 
