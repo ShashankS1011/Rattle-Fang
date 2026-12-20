@@ -87,7 +87,7 @@ jobs:
             --write-out '%{content_type}' "$site/favicon.svg" --output /dev/null)
           [[ "$pagefind_type" == *javascript* ]]
           [[ "$favicon_type" == "image/svg+xml" ]]
-          grep -Fq 'Getting started' "$RUNNER_TEMP/home.html"
+          grep -Fq 'Get started' "$RUNNER_TEMP/home.html"
           grep -Fq 'id="installation"' "$RUNNER_TEMP/getting-started.html"
           grep -Fq 'GET /healthz' "$RUNNER_TEMP/getting-started.html"
           grep -Fq 'FANG-030' "$RUNNER_TEMP/roadmap.html"
