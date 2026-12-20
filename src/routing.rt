@@ -1,0 +1,45 @@
+use crate::protocol::{self, Request, Response, Status};
+
+/// An application failure label. Fang never serializes this label.
+pub type RequestError = &'static str;
+
+/// A pre-handler callback: continue with `Ok(None)` or stop with a response or error.
+pub type Middleware = fn(&Request) -> Result<Option<Response>, RequestError>;
+
+/// An exact method-and-path route with a synchronous function handler.
+pub struct Route {
+    method: Vec<u8>,
+    path: Vec<u8>,
+    handler: fn(&Request) -> Result<Response, RequestError>,
+}
+
+impl Route {
+    /// Create a route by copying a supported method token and origin-form path.
+    ///
+    /// The path must not include a query, and both values must fit the request-line limit.
+    /// The handler cannot capture application state and runs synchronously during dispatch.
+    /// `CONNECT` is unsupported. Returns `None` when either key is invalid, unsupported,
+    /// or too long.
+    pub fn new(method: &[u8], path: &[u8], handler: fn(&Request) -> Result<Response, RequestError>) -> Option<Self> {
+        let key_limit = protocol::LINE_LIMIT - b"  HTTP/1.1\r\n".len();
+        if method.len() > key_limit || path.len() > key_limit - method.len()
+            || !protocol::routed_method(method) || path.contains(&b'?') || !protocol::target(path) {
+            return None;
+        }
+        Some(Self { method: method.to_vec(), path: path.to_vec(), handler })
+    }
+}
+
+pub(super) fn dispatch(routes: &[Route], middleware: &[Middleware], request: &Request) -> Result<Response, RequestError> {
+    for route in routes {
+        if route.method.as_slice() == request.method() && route.path.as_slice() == request.path() {
+            for &callback in middleware {
+                if let Some(response) = callback(request)? {
+                    return Ok(response);
+                }
+            }
+            return (route.handler)(request);
+        }
+    }
+    Ok(Response { status: Status::NotFound, body: b"Not Found\n".to_vec() })
+}

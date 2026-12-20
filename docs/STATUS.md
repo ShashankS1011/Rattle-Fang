@@ -2,7 +2,7 @@
 
 ## Current state
 
-Fang is under development. Its first [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), and [loopback checks](../tests/exchange.rt) passed the pinned Linux workflow. Routing and handler support remain planned.
+Fang is under development. Its first [HTTP exchange](../src/lib.rt), [parser and serializer](../src/protocol.rt), and [loopback checks](../tests/exchange.rt) passed the pinned Linux workflow. Routing, middleware, and recoverable handler errors are in progress and await remote verification.
 
 - The exchange is verified but is not a supported application API.
 - There are no examples or getting-started guide.
@@ -22,7 +22,7 @@ The read and write budgets are five seconds each, measured from accept return an
 
 ### Checkout-based consumer verification
 
-FANG-006 is in progress. The [consumer fixture](../tests/consumer/MODULE.bazel) is a separate Bazel root module inside the Fang checkout. It declares `fang` and `rattle` dependencies and resolves `fang` to the checkout through `local_path_override` at `../..`, relative to the consumer root. For a project outside the Fang checkout, set the override path to the Fang checkout instead. The [consumer target](../tests/consumer/BUILD.bazel) depends on `@fang//:fang` and `@rattle//library/std`.
+FANG-006 is complete. The [consumer fixture](../tests/consumer/MODULE.bazel) is a separate Bazel root module inside the Fang checkout. It declares `fang` and `rattle` dependencies and resolves `fang` to the checkout through `local_path_override` at `../..`, relative to the consumer root. For a project outside the Fang checkout, set the override path to the Fang checkout instead. The [consumer target](../tests/consumer/BUILD.bazel) depends on `@fang//:fang` and `@rattle//library/std`.
 
 The [consumer CI job](../.github/workflows/exchange.yml) uses the [pinned Rattle setup](#rattle-baseline) on GitHub-hosted `ubuntu-24.04`. The setup provides `RATTLE_WORKSPACE`, the absolute path to the pinned checkout's `rattle/` module with the verified prebuilt compiler. From the Fang checkout, the build steps are:
 
@@ -34,7 +34,19 @@ test -f bazel-bin/consumer
 test -x bazel-bin/consumer
 ```
 
-The override supplies Rattle to both the consumer and Fang; neither Fang nor Rattle needs a registry entry. Bazel may still fetch upstream build dependencies. CI builds with proofs enabled and checks the executable without running it. The [consumer source](../tests/consumer/src/main.rt) binds an IPv4 loopback listener on an ephemeral port and calls `fang::serve_one`, which waits for a connection. This check covers dependency resolution and building, not HTTP runtime behavior, installation, or API stability.
+The override supplies Rattle to both the consumer and Fang; neither Fang nor Rattle needs a registry entry. Bazel may still fetch upstream build dependencies. The [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50556081441/job/155995677141) builds with proofs enabled and checks the executable without running it. The [consumer source](../tests/consumer/src/main.rt) binds an IPv4 loopback listener on an ephemeral port and calls `fang::serve_one`, which waits for a connection. This check covers dependency resolution and building, not HTTP runtime behavior, installation, or API stability.
+
+### Consumer routing verification
+
+FANG-007 is in progress. A separate [consumer loopback test](../tests/consumer/routing.rt) registers ordered method-and-path routes, sends requests to `serve_one_with_routes`, and checks the response bytes. It covers handler data and responses, first-match precedence, unmatched routes, HEAD response framing, CONNECT rejection, invalid framing, and constructor limits. The consumer job explicitly selects the loopback target with proofs enabled:
+
+```sh
+bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:routing_loopback_test
+```
+
+Run this target from `tests/consumer` on the approved hosted runner. See [routing and handlers](DESIGN.md#routing-and-handlers-in-progress) for the in-progress contract. The blocking FANG-006 binary remains a build-only check.
+
+The same consumer target exercises the [middleware and error contract](DESIGN.md#middleware-and-error-handling-in-progress). It checks ordered short-circuiting, dispatch after all callbacks continue, and exact 500 response bytes for middleware and handler failures, including HEAD framing and omission of application labels and query data.
 
 ## Rattle baseline
 
@@ -62,14 +74,16 @@ FANG-004 is complete. The selected upstream [`std::net` implementation](https://
 | Documentation scaffold | The repository contains the [README](../README.md), [plan](../PLAN.md), this status page, [design direction](DESIGN.md), [docs index](README.md), [project standards](../AGENTS.md), [contributor guide](../CONTRIBUTING.md), and [Claude instruction pointer](../CLAUDE.md). |
 | Documentation validation | The repository contains the [documentation validation workflow](../.github/workflows/docs.yml), [Markdown checker](../scripts/check-docs.py), [path and fragment fixtures](../scripts/test-check-docs.py), and [contributor instructions](../CONTRIBUTING.md). Remote Linux CI passes these checks on pull requests and on `master`. |
 | HTTP runtime prerequisites | The pinned upstream TCP loopback test compiles with proof checks and passes in the baseline workflow. |
+| Separate Rattle consumer | The proof-enabled [consumer build](https://github.com/hvckfy/Rattle-Fang/actions/runs/50556081441/job/155995677141) links a program against the checkout-based Fang module and verifies the executable without running it. |
 
 ## Planned
 
 The [project plan](../PLAN.md) defines the sequence:
 
-- In progress: bounded HTTP exchange in Rattle (FANG-005).
-- In progress: checkout-based consumer verification (FANG-006).
-- Planned: routing, handlers, middleware, and error handling.
+- Complete: bounded HTTP exchange in Rattle (FANG-005).
+- Complete: checkout-based consumer verification (FANG-006).
+- In progress: method-and-path routing and handler responses (FANG-007).
+- In progress: middleware and recoverable request errors (FANG-008).
 - Planned: examples, a getting-started guide, and a reproducible release.
 
 No framework item is available until it is implemented, documented, and verified by remote Linux CI.
