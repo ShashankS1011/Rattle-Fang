@@ -195,7 +195,7 @@ impl Server {
                         || !stop.load(Ordering::Acquire));
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    wait_after_block(&mut hinted, || poll_listener(self.listener.as_raw_fd()))?;
+                    wait_after_block(&mut hinted, || poll_listener(self.listener.as_raw_fd()), thread::try_sleep)?;
                 }
                 Err(error) if retry_accept(&error) => (),
                 Err(error) => return Err(error),
@@ -225,11 +225,12 @@ fn poll_hint(answer: isize, revents_low: u8) -> io::Result<bool> {
     }
 }
 
-fn wait_after_block<P: FnMut() -> io::Result<bool>>(hinted: &mut bool, mut poll: P) -> io::Result<()> {
+fn wait_after_block<P: FnMut() -> io::Result<bool>, S: FnMut(Duration) -> io::Result<()>>(
+    hinted: &mut bool, mut poll: P, mut sleep: S) -> io::Result<()> {
     // An immediate wake (including EINTR) earns one accept attempt, not a
     // readiness guarantee. Back off if it produced no work, even on HUP/ERR.
     if *hinted {
-        thread::try_sleep(Duration::from_millis(POLL_MILLIS))?;
+        sleep(Duration::from_millis(POLL_MILLIS))?;
         *hinted = false;
     } else {
         *hinted = poll()?;
@@ -292,7 +293,7 @@ fn admit<F: FnMut() -> io::Result<(TcpStream, SocketAddr)>, P: FnMut() -> io::Re
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 if stop.load(Ordering::Acquire) { break (queue, Ok(())); }
                 drop(queue);
-                if let Err(error) = wait_after_block(&mut hinted, || poll()) {
+                if let Err(error) = wait_after_block(&mut hinted, || poll(), thread::try_sleep) {
                     break (pool.queue.lock().unwrap(), Err(error));
                 }
             }
@@ -372,6 +373,23 @@ fn idle_admission_rechecks_accept_and_stop() {
             assert!(pool.queue.lock().unwrap().closed);
         } else { assert!(result.is_ok()); }
     }
+}
+
+#[test]
+fn spurious_poll_wake_backs_off_before_polling_again() {
+    let mut hinted = true;
+    let mut poll_calls = 0;
+    let mut sleep_duration = None;
+    wait_after_block(&mut hinted, || {
+        poll_calls += 1;
+        Ok(false)
+    }, |duration| {
+        sleep_duration = Some(duration);
+        Ok(())
+    }).unwrap();
+    assert_eq!(sleep_duration, Some(Duration::from_millis(POLL_MILLIS)));
+    assert_eq!(poll_calls, 0);
+    assert!(!hinted);
 }
 
 #[test]
