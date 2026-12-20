@@ -1,6 +1,6 @@
 # Fang
 
-Fang is an experimental HTTP framework for [Rattle](https://github.com/anthropics/rattle). Its verified implementation provides a bounded one-request HTTP/1 exchange, exact and compiled method/path routing, ordered pre-handler middleware, request/response metadata, bounded JSON text/string helpers, and fixed error responses. A configurable standalone server is in progress and pending hosted verification. Fang is not production-ready, and its API is not stable. Rattle itself is a research preview and warns against production use.
+Fang is an experimental HTTP framework for [Rattle](https://github.com/anthropics/rattle). Its verified implementation provides a bounded one-request HTTP/1 exchange, a configurable serial server, exact and compiled method/path routing, ordered pre-handler middleware, request/response metadata, bounded JSON text/string helpers, and fixed error responses. Fang is not production-ready, and its API is not stable. Rattle itself is a research preview and warns against production use.
 
 ## Current capabilities
 
@@ -15,11 +15,11 @@ The exchange accepts bounded fixed-length request bodies and exposes request hea
 
 FANG-014 adds an opt-in [compiled router](docs/DESIGN.md#compiled-pattern-routing-implemented-hosted-verification-passed) with raw path captures, nested group middleware and method-specific dispatch. The [group example](tests/consumer/group_example.rt) verifies these behaviors; existing exact-route callers do not need to migrate.
 
-FANG-016 adds a configurable serial [standalone server](docs/DESIGN.md#serial-standalone-server-implementation-pending-hosted-verification) with cooperative stop, per-server body limits, and idle/read/write timeouts. Its implementation and downstream lifecycle checks are pending hosted verification. Stop does not interrupt an active synchronous handler or promise a hard deadline.
+FANG-016 adds a configurable serial [standalone server](docs/DESIGN.md#serial-standalone-server-implemented-hosted-verification-passed) with cooperative stop, per-server body limits, and idle/read/write timeouts. Hosted lifecycle checks verify multiple connections, timeout behavior, limits, and stop semantics. Stop does not interrupt an active synchronous handler or promise a hard deadline.
 
 ## Quick start
 
-A separate Rattle project can use a Fang checkout through Bazel's `local_path_override`; the tested arrangement is in [`tests/consumer/MODULE.bazel`](tests/consumer/MODULE.bazel). It requires the pinned Rattle toolchain and Bazel version documented in [status](docs/STATUS.md#rattle-baseline). There is no registry package; standalone server verification is pending.
+A separate Rattle project can use a Fang checkout through Bazel's `local_path_override`; the tested arrangement is in [`tests/consumer/MODULE.bazel`](tests/consumer/MODULE.bazel). It requires the pinned Rattle toolchain and Bazel version documented in [status](docs/STATUS.md#rattle-baseline). There is no registry package.
 
 The executable [`GET /healthz` example](tests/consumer/health_example.rt) creates an exact route and listener, queues a loopback request, calls `fang::serve_one_with_routes`, and checks the full response. Run it in the verified hosted environment from `tests/consumer`:
 
