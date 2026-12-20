@@ -53,7 +53,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       pages: write
       id-token: write
@@ -64,3 +64,32 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+      - name: Verify deployed routes, example, search script, and assets
+        env:
+          SITE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          set -euo pipefail
+          site="${SITE_URL%/}"
+          curl --fail --location --silent --show-error --retry 12 --retry-all-errors --retry-delay 3 --retry-max-time 60 \
+            --connect-timeout 10 --max-time 15 "$site/" --output "$RUNNER_TEMP/home.html"
+          curl --fail --location --silent --show-error --retry 12 --retry-all-errors --retry-delay 3 --retry-max-time 60 \
+            --connect-timeout 10 --max-time 15 "$site/getting-started/#installation" \
+            --output "$RUNNER_TEMP/getting-started.html"
+          curl --fail --location --silent --show-error --retry 12 --retry-all-errors --retry-delay 3 --retry-max-time 60 \
+            --connect-timeout 10 --max-time 15 "$site/roadmap/" --output "$RUNNER_TEMP/roadmap.html"
+          curl --fail --location --silent --show-error --retry 12 --retry-all-errors --retry-delay 3 --retry-max-time 60 \
+            --connect-timeout 10 --max-time 15 "$site/benchmarks/" --output "$RUNNER_TEMP/benchmarks.html"
+          pagefind_type=$(curl --fail --location --silent --show-error --retry 12 --retry-all-errors \
+            --retry-delay 3 --retry-max-time 60 --connect-timeout 10 --max-time 15 \
+            --write-out '%{content_type}' "$site/pagefind/pagefind.js" --output /dev/null)
+          favicon_type=$(curl --fail --location --silent --show-error --retry 12 --retry-all-errors \
+            --retry-delay 3 --retry-max-time 60 --connect-timeout 10 --max-time 15 \
+            --write-out '%{content_type}' "$site/favicon.svg" --output /dev/null)
+          [[ "$pagefind_type" == *javascript* ]]
+          [[ "$favicon_type" == "image/svg+xml" ]]
+          grep -Fq 'Getting started' "$RUNNER_TEMP/home.html"
+          grep -Fq 'id="installation"' "$RUNNER_TEMP/getting-started.html"
+          grep -Fq 'GET /healthz' "$RUNNER_TEMP/getting-started.html"
+          grep -Fq 'FANG-030' "$RUNNER_TEMP/roadmap.html"
+          grep -Fq 'Latest verified results' "$RUNNER_TEMP/benchmarks.html"
+          echo "Verified deployed routes, the getting-started deep link and example, benchmark content, Pagefind script, and SVG favicon at $site"

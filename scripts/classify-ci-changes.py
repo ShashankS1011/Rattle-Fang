@@ -17,14 +17,17 @@ def classify(paths):
         elif path.rsplit("/", 1)[-1] == ".gitattributes":
             # Attributes can affect both checkout and archive contents.
             checks.update(exchange=True, consumer=True, release=True)
-        elif path == "README.md":
-            # The consumer verifies the executable example embedded in README.
-            checks.update(exchange=True, consumer=True, release=True)
-        elif path.lower().endswith((".md", ".mdx")) or path in {
-            ".github/workflows/docs.yml",
-            "scripts/check-docs.py",
-            "scripts/test-check-docs.py",
-        }:
+        elif (
+            path.startswith("site/")
+            or path.lower().endswith((".md", ".mdx"))
+            or path
+            in {
+                ".github/workflows/docs.yml",
+                ".github/workflows/docs-site.yml",
+                "scripts/check-docs.py",
+                "scripts/test-check-docs.py",
+            }
+        ):
             continue
         elif path.startswith("tests/consumer/"):
             checks.update(consumer=True, release=True)
@@ -34,6 +37,34 @@ def classify(paths):
             # The consumer depends on the root Fang module. Check unknown paths too.
             checks.update(exchange=True, consumer=True, release=True)
     return checks
+
+
+def readme_rattle_sample(revision):
+    """Return the sole sample recognized by the consumer, or None if ambiguous."""
+    result = subprocess.run(
+        ["git", "show", f"{revision}:README.md"],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    if result.returncode:
+        return None
+    try:
+        text = result.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+    # Match Path.read_text() newline handling in the consumer before applying
+    # the same literal delimiters used by check-app-example.py.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    marker = "```rattle\n"
+    if text.count(marker) != 1:
+        return None
+
+    sample = text.split(marker, 1)[1].split("```", 1)
+    if len(sample) != 2:
+        return None
+    return marker + sample[0] + "```"
 
 
 def main():
@@ -50,8 +81,15 @@ def main():
         check=True,
         stdout=subprocess.PIPE,
     )
-    paths = (os.fsdecode(path) for path in diff.stdout.split(b"\0") if path)
-    outputs = "".join(f"{name}={str(value).lower()}\n" for name, value in classify(paths).items())
+    paths = [os.fsdecode(path) for path in diff.stdout.split(b"\0") if path]
+    checks = classify(paths)
+    if "README.md" in paths and (
+        (sample := readme_rattle_sample(args.base)) is None
+        or sample != readme_rattle_sample(args.head)
+    ):
+        # If either sample is missing or ambiguous, retain the expensive checks.
+        checks.update(exchange=True, consumer=True, release=True)
+    outputs = "".join(f"{name}={str(value).lower()}\n" for name, value in checks.items())
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as file:
         file.write(outputs)
     print(outputs, end="")
