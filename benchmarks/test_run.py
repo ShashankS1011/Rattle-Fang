@@ -4,8 +4,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from run import (binary_identity, calibrate_send_q, diagnostic_cases, listener_cases, listener_context, observe_client,
-                 observed, queue_row, tcp_snapshot, trace_overhead, unavailable)
+from run import (accept_cases, accept_overhead, accept_trace, binary_identity, calibrate_send_q,
+                 diagnostic_cases, listener_cases, listener_context, observe_client,
+                 observed, queue_row, sample, tcp_snapshot, trace_overhead, unavailable)
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -33,6 +34,101 @@ class DiagnosticTests(unittest.TestCase):
         pairs = trace_overhead(samples)
         self.assertEqual(len(pairs), 8)
         self.assertTrue(all(pair["batch_elapsed_delta_percent"] == 50 for pair in pairs))
+
+
+class AcceptTests(unittest.TestCase):
+    def test_pairs_and_process_logs(self):
+        cases = list(accept_cases())
+        self.assertEqual(len(cases), 24)
+        pairs, logs, first_arms = set(), set(), {}
+        for first, second in zip(cases[::2], cases[1::2], strict=True):
+            arm, payload, clients, mode, rep, d = first
+            self.assertEqual(first[1:5], second[1:5])
+            self.assertEqual({arm, second[0]}, {"stock", "probe"})
+            self.assertEqual(d["order"], 1)
+            self.assertEqual(second[-1], dict(d, order=2))
+            pairs.add(d["pair"])
+            first_arms.setdefault((payload, clients, mode, d["variant"]), set()).add(arm)
+            for name in (arm, second[0]):
+                logs.add(f"{d['variant']}-{payload}-{mode}-{clients}-{rep}-{name}")
+        self.assertEqual(len(pairs), 12)
+        self.assertEqual(len(logs), 24)
+        self.assertTrue(all(arms == {"stock", "probe"} for arms in first_arms.values()))
+
+    def test_trace_caps_windows_and_missing(self):
+        with tempfile.TemporaryDirectory() as temp, patch("run.TRACE_CAPS", (3, 1)):
+            path = Path(temp) / "server.stdout.log"
+            prefix = ("READY 42\nFANG_EVENT 2 0 2 accepted 4 0 1 -1\nFANG_EVENT 2 0 10 accepted 4 0 2 -1\n"
+                      "FANG_EVENT 2 0 25 accepted 4 0 3 -1\n")
+            suffix = "FANG_END 1 0 3 3 2 0\nFANG_EVENT 2 1 -1 dequeue 5 0 3 -1\nFANG_END 1 1 1 1 0 1\n"
+            path.write_text(prefix + suffix)
+            trace = accept_trace(path, [5, 28], [dict(start_ns=12, end_ns=20, recv_q=1)])["value"]
+            self.assertEqual((trace["overflow"], trace["missing_clock"]), (2, 1))
+            self.assertEqual(trace["measurement_events"], {"accepted": 2})
+            stats = trace["measurement_intervals_ns"]
+            self.assertEqual(stats["accept_gap_with_positive_queue_observation"]["value"]["maximum"], 15)
+            self.assertIsNone(stats["dequeue_to_exchange"]["value"])
+            for bad in (prefix, prefix + "FANG_EVENT 2 0 26 accepted 4 0 4 -1\n" + suffix,
+                        prefix + suffix.replace("-1 dequeue", "-1 accepted"),
+                        prefix + suffix.replace("1 1 0 1\n", "1 1 0 0\n"),
+                        prefix.replace("2 0 10", "2 0 1") + suffix,
+                        prefix.replace("0 3 -1", "0 2 -1") + suffix,
+                        prefix + suffix.replace("3 3 2 0\n", "3 3 2 0 0\n"),
+                        prefix + suffix.replace("FANG_END 1 1", "FANG_END 2 1")):
+                path.write_text(bad)
+                self.assertIsNone(accept_trace(path, [5, 28])["value"])
+
+    def test_admission_outcome_survives_phase_cutoff(self):
+        prefix = "FANG_EVENT 2 0 5 accepted 4 0 1 -1\n"
+        for kind, fd, seq, errno in (("normal_stop", -1, 0, -1), ("accepted_stop", 4, 1, -1),
+                                     ("accept_fatal", -1, 0, 24), ("wait_fatal", -1, 0, 9),
+                                     ("accepted_time_failure", 4, 1, -1)):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temp, patch("run.TRACE_CAPS", (3,)):
+                path = Path(temp) / "trace"
+                before = prefix if kind == "accepted_stop" else ""
+                path.write_text(before + f"FANG_EVENT 2 0 30 {kind} {fd} 0 {seq} {errno}\n"
+                                + f"FANG_END 1 0 3 {2 if before else 1} 0 0\n")
+                trace = accept_trace(path, [5, 10])["value"]
+                self.assertNotIn(kind, trace["measurement_events"])
+                self.assertEqual(trace["admission_outcome"]["value"], dict(
+                    kind=kind, accept_id=seq or None, monotonic_ns=30, errno=None if errno == -1 else errno))
+
+    def test_queue_handoff_uses_id_not_recycled_descriptor(self):
+        with tempfile.TemporaryDirectory() as temp, patch("run.TRACE_CAPS", (4, 1, 1)):
+            path = Path(temp) / "trace"
+            path.write_text("FANG_EVENT 2 0 3 accepted 9 0 1 -1\nFANG_EVENT 2 0 4 enqueued 9 1 1 -1\n"
+                            "FANG_EVENT 2 0 30 accepted 9 0 2 -1\nFANG_EVENT 2 0 36 enqueued 9 1 2 -1\n"
+                            "FANG_END 1 0 4 4 0 0\nFANG_EVENT 2 1 50 dequeue 9 0 2 -1\nFANG_END 1 1 1 1 0 0\n"
+                            "FANG_EVENT 2 2 12 dequeue 9 0 1 -1\nFANG_END 1 2 1 1 0 0\n")
+            stats = accept_trace(path, [1, 50])["value"]["measurement_intervals_ns"]
+            self.assertEqual(stats["enqueue_to_dequeue"]["value"], dict(count=2, p50=8, p99=14, maximum=14))
+            stats = accept_trace(path, [38, 50])["value"]["measurement_intervals_ns"]
+            self.assertIsNone(stats["enqueue_to_dequeue"]["value"])
+
+    def test_failed_or_absent_pair_is_not_overhead(self):
+        stock = dict(framework="stock", diagnostic={"pair": "x"}, status="passed",
+                     measurement={"elapsed_seconds": 2})
+        probe = dict(stock, framework="probe", status="failed", measurement={"elapsed_seconds": 1})
+        self.assertIsNone(accept_overhead([stock])["x"]["value"])
+        self.assertIsNone(accept_overhead([stock, probe])["x"]["value"])
+        probe["status"] = "passed"
+        self.assertEqual(accept_overhead([probe, stock])["x"]["value"]["elapsed_delta_percent"], -50)
+
+    def test_missing_trace_preserves_server_failure_and_identity(self):
+        with tempfile.TemporaryDirectory() as temp, patch("run.subprocess.Popen") as popen, \
+                patch("run.await_port", side_effect=RuntimeError("server exited before readiness")):
+            root = Path(temp)
+            executable = root / "probe"
+            executable.touch()
+            popen.return_value.pid = 42
+            popen.return_value.wait.return_value = 7
+            row = sample("probe", "json", 64, "new-tcp", 1, {"probe": executable}, root, {},
+                         {"variant": "test", "pair": "matched", "order": 2})
+            self.assertEqual((row["pid"], row["server_exit_code"], row["status"]), (42, 7, "failed"))
+            self.assertIn("before readiness", row["reason"])
+            self.assertIsNone(row["server_trace"]["value"])
+            self.assertIsNone(row["measurement"])
+            self.assertEqual(row["phase_windows_monotonic_ns"], {})
 
 
 class ListenerTests(unittest.TestCase):
