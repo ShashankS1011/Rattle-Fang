@@ -35,7 +35,7 @@ jobs:
 
   exchange:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.exchange != 'false' }}
+    if: ${{ always() && !cancelled() && needs.changes.outputs.exchange != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -56,7 +56,7 @@ jobs:
 
   consumer:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.consumer != 'false' }}
+    if: ${{ always() && !cancelled() && needs.changes.outputs.consumer != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:

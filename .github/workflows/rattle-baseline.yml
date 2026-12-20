@@ -34,7 +34,7 @@ jobs:
 
   smoke:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.baseline != 'false' }}
+    if: ${{ always() && !cancelled() && needs.changes.outputs.baseline != 'false' }}
     name: Verify the Rattle runtime prerequisites
     runs-on: ubuntu-24.04
     timeout-minutes: 60
