@@ -60,6 +60,7 @@ class ClassifierTests(unittest.TestCase):
     def test_path_policy(self):
         for paths, enabled in [
             (("PLAN.md", "notes.MDX", "docs/guide.md", ".github/workflows/docs.yml",
+              ".github/workflows/docs-site.yml", "site/package.json", "site/scripts/stage-docs.mjs",
               "docs/notes\nexample.md",
               "scripts/check-docs.py", "scripts/test-check-docs.py"), ()),
             (("README.md",), ("exchange", "consumer", "release")),

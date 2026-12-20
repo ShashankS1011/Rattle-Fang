@@ -20,11 +20,17 @@ def classify(paths):
         elif path == "README.md":
             # The consumer verifies the executable example embedded in README.
             checks.update(exchange=True, consumer=True, release=True)
-        elif path.lower().endswith((".md", ".mdx")) or path in {
-            ".github/workflows/docs.yml",
-            "scripts/check-docs.py",
-            "scripts/test-check-docs.py",
-        }:
+        elif (
+            path.startswith("site/")
+            or path.lower().endswith((".md", ".mdx"))
+            or path
+            in {
+                ".github/workflows/docs.yml",
+                ".github/workflows/docs-site.yml",
+                "scripts/check-docs.py",
+                "scripts/test-check-docs.py",
+            }
+        ):
             continue
         elif path.startswith("tests/consumer/"):
             checks.update(consumer=True, release=True)
