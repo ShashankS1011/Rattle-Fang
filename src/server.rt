@@ -375,6 +375,21 @@ fn idle_admission_rechecks_accept_and_stop() {
 }
 
 #[test]
+fn accept_reports_invalid_descriptor_after_poll_hint() {
+    let pool = Pool::new(1);
+    let mut accepts = 0;
+    let result = admit(|| {
+        accepts += 1;
+        if accepts == 1 { Err(io::ErrorKind::WouldBlock.into()) }
+        else { Err(io::Error::from_raw_os_error(EBADF)) }
+    }, || poll_hint(1), &pool, &AtomicBool::new(false),
+        &ConcurrentConfig { workers: 1, queue_capacity: 1, drain_timeout: Duration::ZERO });
+    assert_eq!(accepts, 2);
+    assert_eq!(result.unwrap_err().raw_os_error(), Some(EBADF));
+    assert!(pool.queue.lock().unwrap().closed);
+}
+
+#[test]
 fn spurious_poll_wake_backs_off_before_polling_again() {
     let mut hinted = true;
     let mut poll_calls = 0;
