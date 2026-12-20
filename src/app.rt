@@ -1,4 +1,4 @@
-use crate::{ApplicationError, ContextLayer, ContextMiddleware, Request, RequestError, RequestValues,
+use crate::{ApplicationError, ConcurrentConfig, ContextLayer, ContextMiddleware, Request, RequestError, RequestValues,
     Response, RouteGroup, Router, RouterBuilder, Server, ServerConfig};
 use std::io;
 use std::net::ToSocketAddrs;
@@ -83,5 +83,12 @@ impl App {
         let router = self.into_router()?;
         let server = Server::bind_with_keep_alive(address, ServerConfig::default(), REQUESTS_PER_CONNECTION)?;
         server.run_with_router(&router, &AtomicBool::new(false))
+    }
+
+    /// Compile and bind as in `run_on`, then serve on bounded workers until stop or error.
+    pub fn run_concurrent_on<A: ToSocketAddrs>(self, address: A, stop: &AtomicBool, limits: ConcurrentConfig) -> io::Result<()> {
+        let router = self.into_router()?;
+        let server = Server::bind_with_keep_alive(address, ServerConfig::default(), REQUESTS_PER_CONNECTION)?;
+        server.run_concurrent(&router, stop, limits)
     }
 }

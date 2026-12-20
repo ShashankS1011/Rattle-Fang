@@ -1,11 +1,11 @@
 #![dialect(Rust)]
 
-use fang::{App, ApplicationError, ContextLayer, Request, RequestValues, Response, RouteGroup, Router, Server, ServerConfig};
+use fang::{App, ApplicationError, ConcurrentConfig, ContextLayer, Request, RequestValues, Response, RouteGroup, Router, Server, ServerConfig};
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct Stage(u8);
 
@@ -93,7 +93,68 @@ fn configured_cap(router: &Router) -> io::Result<()> {
     })
 }
 
+fn limits() -> ConcurrentConfig {
+    ConcurrentConfig { workers: 2, queue_capacity: 1, drain_timeout: Duration::ZERO }
+}
+
+fn request_health(client: &mut TcpStream) -> io::Result<()> {
+    client.set_write_timeout(Some(Duration::from_secs(5)))?;
+    client.set_read_timeout(Some(Duration::from_secs(5)))?;
+    client.write_all(b"GET /health HTTP/1.1\r\nHost:x\r\n\r\n")?;
+    let expected = b"HTTP/1.1 204 No Content\r\n\r\n";
+    let mut bytes = vec![0; expected.len()];
+    client.read_exact(&mut bytes)?;
+    assert_eq!(bytes.as_slice(), expected);
+    Ok(())
+}
+
+fn concurrent_clients(address: &SocketAddr) -> io::Result<()> {
+    let timeout = Duration::from_secs(5);
+    let start = Instant::now();
+    let mut first = loop {
+        match TcpStream::connect_timeout(address, timeout) {
+            Ok(client) => break client,
+            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused && start.elapsed() < timeout => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    request_health(&mut first)?;
+    let mut second = TcpStream::connect_timeout(address, timeout)?;
+    request_health(&mut second)?;
+    // The second connection was served while the first still held a worker.
+    request_health(&mut first)
+}
+
+fn concurrent_app() -> io::Result<()> {
+    let mut app = App::new();
+    app.get(b"/health", |_, _| Ok(Response::no_content()))?;
+    let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| -> io::Result<()> {
+        let clients = scope.spawn(|| {
+            let result = concurrent_clients(&address);
+            stop.store(true, Ordering::Release);
+            result
+        });
+        let served = app.run_concurrent_on(address, &stop, limits());
+        let requests = clients.join().unwrap();
+        served?;
+        requests
+    })?;
+
+    let mut invalid = limits();
+    invalid.workers = 0;
+    assert_eq!(App::new().run_concurrent_on("127.0.0.1:0", &stop, invalid).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert!(App::new().run_concurrent_on("127.0.0.1", &stop, limits()).is_err());
+    let occupied = TcpListener::bind("127.0.0.1:0")?;
+    assert_eq!(App::new().run_concurrent_on(occupied.local_addr()?, &stop, limits()).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    App::new().run_concurrent_on("127.0.0.1:0", &stop, limits())
+}
+
 fn main() -> io::Result<()> {
+    concurrent_app()?;
     let mut app = App::new();
     app.get(b"/get", handler)?;
     app.post(b"/post", handler)?;

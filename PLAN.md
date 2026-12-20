@@ -246,6 +246,11 @@ Every implementation task requires proof-enabled checks on GitHub-hosted `ubuntu
   - **Verification:** [PR #26 checks](https://github.com/hvckfy/Rattle-Fang/pull/26/checks) passed at `7aa41718b8cbe25b0242e67def2ac926b392ea5a`; merged as `3f5f7bc6ca688bf469625efa4cb894660a368fc9`.
   - **Acceptance:** A proof-enabled downstream target compiles and runs the exact documented minimal example; a separate loopback consumer test covers method helpers/custom methods, nested groups, middleware order and early/error behavior, state isolation, misses/parser bypass, response helpers/limits, HEAD and 204 framing, and normal startup failures. Preserve close-after-one low-level APIs. Run named root, consumer, docs, package, and extracted-archive checks on the pinned hosted Linux toolchain. Update README and getting-started/design/status documentation only with behavior verified by those checks.
 
+- [ ] **FANG-033: Expose bounded concurrent serving through App** — In progress
+  - **Scope:** Add explicit-address concurrent startup with a caller-owned stop flag and `ConcurrentConfig`. Use the serial App's socket defaults and keep-alive cap and delegate worker and shutdown behavior to `Server::run_concurrent`. Leave `run()` and `run_on(address)` serial.
+  - **Dependencies:** FANG-019, FANG-020, FANG-028.
+  - **Acceptance:** The proof-enabled `//:app_loopback_test` consumer target serves overlapping persistent connections, stops cooperatively, and checks startup errors. Run the named root, consumer, documentation, and source archive checks on hosted Linux.
+
 ### Phase 11: Core performance engineering and network runtime
 
 Measure the public runtime before changing it. Keep benchmark correctness checks separate from noisy shared-runner performance observations. Include changes to accept, admission, workers, and request/response memory use in this core sequence rather than treating performance as an optional extension.

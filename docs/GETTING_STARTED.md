@@ -1,6 +1,6 @@
 # Serve a health endpoint
 
-Start with the [README application](../README.md#quick-start). Its `get` handler returns UTF-8 text with a trailing newline; `run()` listens on IPv4 loopback port 8080 until the process exits or the server loop fails. The application serves connections one at a time. An idle persistent client can occupy the server until its idle timeout. To control shutdown, bind a `Server` yourself and pass `app.into_router()?` to `run_with_router` with a stop flag.
+Start with the [README application](../README.md#quick-start). Its `get` handler returns UTF-8 text with a trailing newline; `run()` listens on IPv4 loopback port 8080 until the process exits or the server loop fails. The application serves connections one at a time. An idle persistent client can occupy the server until its idle timeout. For bounded concurrent serving and cooperative shutdown, use `app.run_concurrent_on(address, &stop, limits)`. For serial serving with a stop flag, bind a `Server` yourself and pass `app.into_router()?` to `run_with_router`.
 
 ## Installation
 
