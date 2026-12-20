@@ -1,11 +1,14 @@
+import json
 import tempfile
 import subprocess
+import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
-from run import (backlog_cases, binary_identity, calibrate_send_q, diagnostic_cases, listener_cases, listener_context,
-                 observe_client, observed, queue_row, tcp_snapshot, trace_overhead, unavailable, verify_backlog)
+from run import (SERVER_TIMEOUT, backlog_cases, binary_identity, calibrate_send_q, diagnostic_cases, listener_cases,
+                 listener_context, main, observe_client, observed, queue_row, sample, shutdown_classification,
+                 run_matrix_cases, tcp_snapshot, trace_overhead, unavailable, verify_backlog)
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -61,6 +64,157 @@ class DiagnosticTests(unittest.TestCase):
         pairs = trace_overhead(samples)
         self.assertEqual(len(pairs), 8)
         self.assertTrue(all(pair["batch_elapsed_delta_percent"] == 50 for pair in pairs))
+
+    def test_backlog_matrix_retains_all_samples_after_failed_sample(self):
+        cases = list(backlog_cases())
+        seen = []
+
+        def fake_sample(framework, workload, clients, mode, repetition, binaries, output, env,
+                        diagnostic, calibration):
+            index = len(seen)
+            seen.append((framework, workload, clients, mode, repetition, diagnostic["requested_backlog"]))
+            return {
+                "framework": framework, "workload": workload, "clients": clients, "mode": mode,
+                "repetition": repetition, "diagnostic": diagnostic,
+                "status": "failed" if index == 0 else "passed",
+                "reason": "measured workload failed" if index == 0 else None,
+                "logs": f"sample-{index}",
+                "measurement": {"status": "failed" if index == 0 else "passed",
+                                "errors": 4 if index == 0 else 0, "unattempted": 3 if index == 0 else 0},
+            }
+
+        with tempfile.TemporaryDirectory() as temp, \
+                patch("run.metadata", return_value={"fang_commit": "test"}), \
+                patch("run.binary_identity", return_value={}), \
+                patch("run.calibrate_send_q", return_value={"status": "passed", "probes": []}), \
+                patch("run.sample", side_effect=fake_sample) as sample, \
+                patch.object(sys, "argv", ["run.py", "--matrix", "backlog", "--bin-dir", temp, "--output", temp]):
+            status = main()
+            result = json.loads((Path(temp) / "backlog-results.json").read_text())
+            summary_text = (Path(temp) / "summary.md").read_text()
+        self.assertEqual(status, 1)
+        self.assertEqual(sample.call_count, len(cases))
+        self.assertEqual(seen, [(f, w, c, m, r, d["requested_backlog"]) for f, w, c, m, r, d in cases])
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(len(result["samples"]), 16)
+        self.assertEqual([row["status"] for row in result["samples"]], ["failed"] + ["passed"] * 15)
+        self.assertEqual(result["samples"][0]["measurement"]["errors"], 4)
+        self.assertEqual(result["samples"][0]["measurement"]["unattempted"], 3)
+        self.assertIn("16 process records", summary_text)
+
+    def test_non_backlog_matrix_stops_after_first_failed_sample(self):
+        cases = [("fang", "json", 1, "new-tcp", 1, {}), ("fang", "json", 1, "new-tcp", 2, {})]
+        seen, published = [], []
+        report = {"samples": [], "status": "incomplete"}
+
+        def run_sample(*case):
+            seen.append(case)
+            return {"status": "failed", "logs": "sample-0", "reason": "measured workload failed"}
+
+        status = run_matrix_cases("diagnostic", cases, report, lambda: published.append(True), run_sample)
+        self.assertEqual(status, 1)
+        self.assertEqual(seen, [cases[0]])
+        self.assertEqual(len(report["samples"]), 1)
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(len(published), 1)
+
+    def test_backlog_shutdown_classification(self):
+        self.assertEqual(shutdown_classification(False, 0), "clean")
+        self.assertEqual(shutdown_classification(True, -9), "harness-timeout/forced-kill")
+        self.assertEqual(shutdown_classification(True, None), "harness-timeout/forced-kill")
+        self.assertEqual(shutdown_classification(False, 1), "server-exited-nonzero")
+
+    def _sample_with_shutdown(self, diagnostic, waits):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            binary = output / "fang"
+            binary.write_bytes(b"x")
+            with patch("run.subprocess.Popen") as popen, \
+                    patch("run.await_port", return_value=4096), \
+                    patch("run.request_phase", return_value=({"status": "passed"}, None)), \
+                    patch("run.peak_rss", return_value=observed(1)), \
+                    patch("run.listener_context", return_value={"identity": observed({"send_q": 128})}):
+                server = popen.return_value
+                server.wait.side_effect = waits
+                report = sample("fang", "json", 1, "new-tcp", 1, {"fang": binary}, output, {}, diagnostic)
+                return report, server
+
+    def test_sample_backlog_shutdown_paths_and_schema_gate(self):
+        backlog = {"variant": "backlog-128-4096-0ms", "requested_backlog": 128, "requests": 4096}
+        for waits, status, exit_code, shutdown, reason in (
+            ([0], "passed", 0, "clean", None),
+            ([1], "failed", 1, "server-exited-nonzero", "server did not shut down cleanly: 1"),
+            ([subprocess.TimeoutExpired([], SERVER_TIMEOUT), -9], "failed", -9,
+             "harness-timeout/forced-kill", "server did not shut down cleanly: -9"),
+        ):
+            with self.subTest(shutdown=shutdown):
+                report, server = self._sample_with_shutdown(backlog, waits)
+                self.assertEqual(report["status"], status)
+                self.assertEqual(report["server_exit_code"], exit_code)
+                self.assertEqual(report["shutdown"], shutdown)
+                self.assertIsNotNone(report["shutdown_ms"])
+                self.assertGreaterEqual(report["shutdown_ms"], 0)
+                self.assertEqual(report["reason"], reason)
+                if shutdown == "harness-timeout/forced-kill":
+                    server.kill.assert_called_once_with()
+                    self.assertEqual(server.wait.call_args_list, [call(timeout=SERVER_TIMEOUT), call()])
+                else:
+                    server.kill.assert_not_called()
+                    self.assertEqual(server.wait.call_args_list, [call(timeout=SERVER_TIMEOUT)])
+        for diagnostic in (None, {"variant": "baseline", "requests": 4096, "trace": True},
+                           {"variant": "stock", "requests": 4096, "trace": True, "sampling": True}):
+            with self.subTest(diagnostic=diagnostic):
+                report, server = self._sample_with_shutdown(diagnostic, [0])
+                self.assertEqual(report["status"], "passed")
+                self.assertNotIn("shutdown", report)
+                self.assertIsNotNone(report["shutdown_ms"])
+                server.kill.assert_not_called()
+                self.assertEqual(server.wait.call_args_list, [call(timeout=SERVER_TIMEOUT)])
+
+    def test_backlog_records_a_failed_sample_shutdown_result(self):
+        backlog = {"variant": "backlog-128-4096-0ms", "requested_backlog": 128, "requests": 4096}
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            binary = output / "fang"
+            binary.write_bytes(b"x")
+            with patch("run.subprocess.Popen") as popen, \
+                    patch("run.await_port", return_value=4096), \
+                    patch("run.request_phase", side_effect=[
+                        ({"status": "passed"}, None), ({"status": "passed"}, None), ({"status": "failed"}, None)
+                    ]), \
+                    patch("run.peak_rss", return_value=observed(1)), \
+                    patch("run.listener_context", return_value={"identity": observed({"send_q": 128})}):
+                server = popen.return_value
+                server.wait.return_value = 0
+                report = sample("fang", "json", 1, "new-tcp", 1, {"fang": binary}, output, {}, backlog)
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(report["reason"], "measured workload failed")
+        self.assertEqual(report["shutdown"], "clean")
+        self.assertIsNotNone(report["shutdown_ms"])
+        server.kill.assert_not_called()
+
+    def test_backlog_records_pre_start_failure(self):
+        backlog = {"variant": "backlog-128-4096-0ms", "requested_backlog": 128, "requests": 4096}
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            binary = output / "fang"
+            binary.write_bytes(b"x")
+            with patch("run.subprocess.Popen", side_effect=OSError("cannot start")), \
+                    patch("run.await_port", return_value=4096):
+                report = sample("fang", "json", 1, "new-tcp", 1, {"fang": binary}, output, {}, backlog)
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(report["reason"], "cannot start")
+        self.assertEqual(report["shutdown"], "not-started")
+        self.assertIsNone(report["shutdown_ms"])
+
+    def test_backlog_reports_unknown_shutdown_after_server_starts(self):
+        backlog = {"variant": "backlog-128-4096-0ms", "requested_backlog": 128, "requests": 4096}
+        report, server = self._sample_with_shutdown(backlog, [OSError("wait failed")])
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(report["reason"], "wait failed")
+        self.assertEqual(report["shutdown"], "started/unknown")
+        self.assertIsNone(report["shutdown_ms"])
+        server.kill.assert_not_called()
 
 
 class ListenerTests(unittest.TestCase):

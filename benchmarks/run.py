@@ -318,6 +318,12 @@ def request_phase(client, port, workload, clients, per_client, batch, logs, phas
     return result, cpu_percent(before, after)
 
 
+def shutdown_classification(timed_out, exit_code):
+    if timed_out:
+        return "harness-timeout/forced-kill"
+    return "clean" if exit_code == 0 else "server-exited-nonzero"
+
+
 def sample(framework, workload, clients, mode, repetition, binaries, output, env, diagnostic=None, calibration=None):
     prefix = f"{diagnostic['variant']}-" if diagnostic else ""
     logs = output / f"{prefix}{workload}-{mode}-{clients}-{repetition}-{framework}"
@@ -332,6 +338,10 @@ def sample(framework, workload, clients, mode, repetition, binaries, output, env
         "server_peak_rss_bytes": unavailable("measurement did not complete"),
         "executable_bytes": binaries[framework].stat().st_size,
     }
+    backlog = bool(diagnostic and "requested_backlog" in diagnostic)
+    if backlog:
+        report["shutdown"] = "not-started"
+        report["shutdown_ms"] = None
     stdout = logs / "server.stdout.log"
     if diagnostic:
         report["diagnostic"] = diagnostic
@@ -341,6 +351,8 @@ def sample(framework, workload, clients, mode, repetition, binaries, output, env
             if diagnostic and diagnostic.get("requested_backlog") == 4096:
                 command.append("--backlog=4096")
             server = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=out, stderr=err, env=env)
+            if backlog:
+                report["shutdown"] = "started/unknown"
             try:
                 port = await_port(server, stdout)
                 for phase, count in (("readiness", 1), ("warmup", max(4, 1024 // clients))):
@@ -366,13 +378,17 @@ def sample(framework, workload, clients, mode, repetition, binaries, output, env
             finally:
                 # EOF requests cooperative shutdown; never leave a stuck server running.
                 stopping = time.monotonic()
+                timed_out = False
                 server.stdin.close()
                 try:
                     report["server_exit_code"] = server.wait(timeout=SERVER_TIMEOUT)
                 except subprocess.TimeoutExpired:
+                    timed_out = True
                     server.kill()
                     report["server_exit_code"] = server.wait()
                 report["shutdown_ms"] = (time.monotonic() - stopping) * 1000
+                if backlog:
+                    report["shutdown"] = shutdown_classification(timed_out, report["server_exit_code"])
         if report["server_exit_code"] != 0:
             raise RuntimeError(f"server did not shut down cleanly: {report['server_exit_code']}")
         report["status"] = "passed"
@@ -559,6 +575,28 @@ def binary_identity(binaries):
     return result
 
 
+def run_matrix_cases(matrix, cases, report, publish, run_sample):
+    failed = False
+    for framework, workload, clients, mode, repetition, diagnostic in cases:
+        row = run_sample(framework, workload, clients, mode, repetition, diagnostic)
+        report["samples"].append(row)
+        if row["status"] != "passed":
+            report["status"] = "failed"
+            failed = True
+            publish()
+            print(f"{row['logs']}: {row['reason']}", file=sys.stderr)
+            if matrix != "backlog":
+                return 1
+            continue
+        publish()
+    if matrix == "diagnostic":
+        report["trace_overhead_pairs"] = trace_overhead(report["samples"])
+    if not failed:
+        report["status"] = "passed"
+    publish()
+    return 1 if failed else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--matrix", choices=("routine", "extended", "diagnostic", "listener", "backlog"), required=True)
@@ -593,21 +631,12 @@ def main():
             }
             report["send_q_calibration"] = calibrate_send_q()
         cases = {"listener": listener_cases, "backlog": backlog_cases, "diagnostic": diagnostic_cases}[args.matrix]()
-        for framework, workload, clients, mode, repetition, diagnostic in cases:
-            row = sample(framework, workload, clients, mode, repetition, binaries, args.output, env, diagnostic,
-                         report.get("send_q_calibration"))
-            report["samples"].append(row)
-            if row["status"] != "passed":
-                report["status"] = "failed"
-                publish()
-                print(f"{row['logs']}: {row['reason']}", file=sys.stderr)
-                return 1
-            publish()
-        if args.matrix == "diagnostic":
-            report["trace_overhead_pairs"] = trace_overhead(report["samples"])
-        report["status"] = "passed"
-        publish()
-        return 0
+
+        def run_sample(framework, workload, clients, mode, repetition, diagnostic):
+            return sample(framework, workload, clients, mode, repetition, binaries, args.output, env, diagnostic,
+                          report.get("send_q_calibration"))
+
+        return run_matrix_cases(args.matrix, cases, report, publish, run_sample)
 
     for workload in WORKLOADS:
         for clients in levels:
