@@ -73,12 +73,12 @@ Documentation checks do not verify the Rattle toolchain. Pass and merge the pinn
 
 ### Phase 3: Routing and handlers
 
-- [ ] **FANG-006: Verify consumption by a Rattle application** — In progress
+- [x] **FANG-006: Verify consumption by a Rattle application** — Done
   - **Objective:** Make the runtime consumable by a separate Rattle project.
   - **Scope:** Verify a checkout-based Bazel build against the selected Rattle revision without requiring a Fang registry entry. HTTP runtime behavior remains in FANG-005.
   - **Dependencies:** FANG-005.
   - **Deliverables:** The [checkout-based dependency mechanism](docs/STATUS.md#checkout-based-consumer-verification) and a [separate consumer module](tests/consumer/MODULE.bazel) built by the [Linux workflow](.github/workflows/exchange.yml).
-  - **Acceptance:** Remote Linux CI builds a separate Rattle project against Fang using the documented mechanism.
+  - **Acceptance:** On GitHub-hosted `ubuntu-24.04`, the proof-enabled Bazel 9.3.1 consumer build links an executable against the Fang checkout and verifies its artifact. The [consumer job](https://github.com/hvckfy/Rattle-Fang/actions/runs/50556081441/job/155995677141), [Rattle prerequisite run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50556081465), and [docs run](https://github.com/hvckfy/Rattle-Fang/actions/runs/50556081498) passed for PR #7, merged as `48d0cbfcc4c04aeadc935632854a09a34fd8291a`.
 
 - [ ] **FANG-007: Route requests to registered handlers** — In progress
   - **Objective:** Let Rattle applications respond to requests through registered handlers.
