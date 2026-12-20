@@ -1,4 +1,4 @@
-"""Run the README application and check its bounded HTTP/1.1 behavior on hosted Linux."""
+"""Run the serial and concurrent App examples and check their HTTP/1.1 behavior."""
 
 import socket
 import subprocess
@@ -6,18 +6,15 @@ import time
 from pathlib import Path
 
 
-def main():
-    snippet = Path("../../README.md").read_text().split("```rattle\n", 1)[1].split("```", 1)[0]
-    if snippet != Path("app_example.rt").read_text():
-        raise ValueError("the README example differs from the built source")
-    with subprocess.Popen(["bazel-bin/app_example"]) as app:
+def check_app(binary, port):
+    with subprocess.Popen([binary]) as app:
         try:
             deadline = time.monotonic() + 5
             while True:
                 if app.poll() is not None:
-                    raise RuntimeError(f"app exited during startup: {app.returncode}")
+                    raise RuntimeError(f"{binary} exited during startup: {app.returncode}")
                 try:
-                    client = socket.create_connection(("127.0.0.1", 8080), timeout=1)
+                    client = socket.create_connection(("127.0.0.1", port), timeout=1)
                     break
                 except ConnectionRefusedError:
                     if time.monotonic() >= deadline:
@@ -31,11 +28,23 @@ def main():
                 expected = (head + payload) * 99 + head + b"Connection: close\r\n" + payload
                 with client.makefile("rb") as wire:
                     if wire.read(len(expected)) != expected or wire.read(1) != b"":
-                        raise ValueError("unexpected responses or connection not closed at cap")
+                        raise ValueError(f"{binary} returned unexpected responses or missed its connection cap")
             if app.poll() is not None:
-                raise RuntimeError("application stopped after serving a connection")
+                raise RuntimeError(f"{binary} stopped after serving a connection")
         finally:
-            app.kill()
+            if app.poll() is None:
+                try:
+                    app.kill()
+                except ProcessLookupError:
+                    pass
+
+
+def main():
+    snippet = Path("../../README.md").read_text().split("```rattle\n", 1)[1].split("```", 1)[0]
+    if snippet != Path("app_example.rt").read_text():
+        raise ValueError("the README example differs from the built source")
+    check_app("bazel-bin/app_example", 8080)
+    check_app("bazel-bin/app_concurrent_example", 8081)
 
 
 if __name__ == "__main__":
