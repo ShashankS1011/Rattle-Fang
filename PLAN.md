@@ -206,7 +206,7 @@ Every implementation task requires proof-enabled checks on GitHub-hosted `ubuntu
   - **Verification:** Root, consumer, docs, package, Rattle prerequisite, and extracted-archive checks passed on PR #29 at `3052ce3dfa7eae6c5d2015ef2bf670d2ff4898b0`; merged as `6ab9f3c83c16c5710303172bb963fabdcf5ca9c2`.
 
 - [ ] **FANG-022: Add security and operations middleware** — In progress
-  - **Current slice:** Opt-in `X-Content-Type-Options: nosniff` for matched normal and early responses; hosted verification pending. Other policies remain planned.
+  - **Current slice:** Opt-in `X-Content-Type-Options: nosniff` for matched normal and early responses. Exact-head hosted consumer and extracted-archive checks passed on PR #42 at `c6918b9802fe4f5193d10d894d33ff37671c8401`; other policies remain planned.
   - **Objective:** Provide composable opt-in controls for common deployments.
   - **Scope:** Request IDs, structured logging boundary, security response headers, CORS, rate limiting, request-size/timeout policy, and explicit trusted-proxy configuration. Authentication remains application-provided unless a concrete safe primitive is justified.
   - **Dependencies:** FANG-013, FANG-018, FANG-019.
