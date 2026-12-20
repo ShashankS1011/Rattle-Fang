@@ -50,7 +50,7 @@ The handler borrows a read-only request. `method()` and `target()` expose the or
 
 `Response::new(status, body)` takes ownership of at most 65,536 bytes. `Status::Ok`, `NotFound`, `BadRequest`, and `NoContent` select 200, 404, 400, and 204 respectively. Construction returns `None` above the body cap or for a nonempty 204. Adding variants to this unstable public enum can break exhaustive matches. `HEAD` handlers run normally; metadata is sent, but neither a payload nor `Content-Length` is sent for `HEAD` or 204. Fang writes application responses in the request version. Method tokens are routing keys, not full HTTP method implementations; Fang does not tunnel for `CONNECT`. Handler execution is not subject to either I/O deadline.
 
-### Compiled pattern routing (pending hosted verification)
+### Compiled pattern routing (implemented; hosted verification passed)
 
 `RouterBuilder::new(middleware)` starts a table separate from legacy `Route` slices. Register `add_pattern(method, pattern, handler, middleware)`, then consume the builder with `build()`. `serve_one_with_router(listener, router)` borrows the resulting reusable router for one synchronous exchange. It uses the same parser, deadlines, callback results, error redaction, and response framing as exact routing.
 
@@ -63,6 +63,16 @@ Dispatch scans the flat route table. Among **complete** matches for the requeste
 A path miss returns the fixed 404. A matching path without the requested method returns 405 with `Allow` containing every explicitly registered method matching the complete path, even on less specific patterns. The list is byte-sorted, case-sensitive, deduplicated and separated by `, `. `build()` rejects a table if **all** distinct methods, including separators, would exceed 2048 bytes. No `HEAD` or `OPTIONS` is inferred. Neither misses nor 405 responses enter middleware; the usual `HEAD` body and length suppression applies. Legacy exact routes still use first registration and return 404 for wrong methods.
 
 The [nested group consumer example](../tests/consumer/group_example.rt) checks captures, short circuits and exact HTTP/1.0 and HTTP/1.1 wire responses on loopback. Its hosted Bazel target is `//:group_example_test` in `tests/consumer`.
+
+### Serial standalone server (implementation pending hosted verification)
+
+`Server::bind(address, config)` validates the settings, binds one owned TCP listener, and returns startup/listener errors directly. Use an explicit address such as `127.0.0.1:0`; `local_addr()` reports the assigned port. The listener is nonblocking so `run(routes, middleware, stop)` or `run_with_router(router, stop)` can observe a one-way `AtomicBool` stop flag while idle. The serial loop polls at approximately 10 ms, subject to scheduler delays. It creates no worker threads and serves one close-after-one request per accepted connection.
+
+`ServerConfig` defaults both request and application response body caps to 65,536 bytes and idle, total-read, and total-write timeouts to five seconds. Each cap must be in `1..=65536`; each timeout must be positive and no longer than 24 hours. This conservative maximum keeps the per-call socket timeout finite on the supported Linux runner. The request cap is enforced after validating the head and before allocating or reading its body; an over-cap declaration receives the fixed 413. The response cap applies only to callback responses; an over-cap response becomes the fixed redacted 500. Protocol-generated responses are not constrained by the lower application response cap. The request line, request head, field count, response metadata, and JSON limits remain unchanged.
+
+On an accepted connection, idle timeout bounds one receive inactivity interval, while the read timeout is one monotonic total from accept through complete request head and body. Each blocking receive uses the smaller remaining total budget and idle interval; receiving progress does not restart the total. The write timeout is a separate monotonic total beginning after application response preparation. Neither timeout interrupts middleware or handler execution. A timed-out connection closes; a write timeout may leave a partial response.
+
+Stop is cooperative. A stop racing with admission may permit one exchange, and an active synchronous callback must return before `run` can stop. No handler interruption, hard shutdown deadline, or queued-connection drain is promised. A polling interval and operating-system scheduling mean idle stop has no strict real-time bound. This API remains pending hosted verification.
 
 ### Response metadata
 

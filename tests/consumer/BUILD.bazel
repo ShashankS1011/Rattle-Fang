@@ -32,3 +32,13 @@ program_test(
     interpret = False,
     loopback = True,
 )
+
+program_test(
+    name = "standalone_server",
+    root = "standalone_server.rt",
+    srcs = ["standalone_server.rt"],
+    deps = ["@fang//:fang", "@rattle//library/std"],
+    const_eval = True,
+    interpret = False,
+    loopback = True,
+)

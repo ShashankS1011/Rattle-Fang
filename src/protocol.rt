@@ -136,6 +136,10 @@ pub struct Response {
 }
 
 impl Response {
+    pub(super) fn within_limit(self, limit: usize) -> Result<Self, RequestError> {
+        if self.body.len() <= limit { Ok(self) } else { Err("response body exceeds server limit") }
+    }
+
     /// Validate owned JSON bytes without reformatting; a 204 cannot carry JSON.
     pub fn json(status: Status, body: Vec<u8>) -> Result<Self, JsonError> {
         if matches!(status, Status::NoContent) { return Err(JsonError::NoContent); }
@@ -446,12 +450,13 @@ pub(super) struct Head {
     bytes: usize,
     request: Option<(Version, Request)>,
     routed: bool,
+    body_limit: usize,
     fields: Fields,
 }
 
 impl Head {
-    pub(super) fn new(routed: bool) -> Self {
-        Self { line: Vec::new(), bytes: 0, request: None, routed, fields: Fields::default() }
+    pub(super) fn new(routed: bool, body_limit: usize) -> Self {
+        Self { line: Vec::new(), bytes: 0, request: None, routed, body_limit, fields: Fields::default() }
     }
 
     fn reject(&self) -> Progress {
@@ -478,7 +483,7 @@ impl Head {
                 return Progress::Reject(request.method() == b"HEAD");
             }
             let length = self.fields.length.unwrap_or(0);
-            if length > BODY_LIMIT { return Progress::TooLarge(request.method() == b"HEAD"); }
+            if length > self.body_limit { return Progress::TooLarge(request.method() == b"HEAD"); }
             request.body.resize(length, 0);
             return Progress::Complete(version, request);
         }
@@ -570,7 +575,7 @@ fn compiled_dispatch_uses_only_complete_matches_in_precedence_order() {
             (b"/fixed/value", b"value"), (b"/fixed/last", b"last"), (b"//end", b"/end"), (b"/", b"Not Found\n")];
         for &(path, expected) in cases {
             let mut request = Request::from_line(b"GET", path);
-            assert_eq!(router.dispatch(&mut request).unwrap().body.as_slice(), expected);
+            assert_eq!(router.dispatch(&mut request, BODY_LIMIT).unwrap().body.as_slice(), expected);
         }
     }
 }
@@ -583,14 +588,14 @@ fn compiled_and_exact_method_misses_are_distinct() {
     builder.add_pattern(b"get", b"/*tail", identify, &[]).unwrap();
     builder.add_pattern(b"GET", b"/:id", identify, &[]).unwrap();
     builder.add_pattern(b"GET", b"/path", identify, &[]).unwrap();
-    let result = builder.build().unwrap().dispatch(&mut request).unwrap();
+    let result = builder.build().unwrap().dispatch(&mut request, 1).unwrap();
     assert_eq!(result.reason, b"405 Method Not Allowed");
     assert_eq!(result.headers.len(), 1);
     assert_eq!(result.headers[0].0.as_slice(), b"Allow");
     assert_eq!(result.headers[0].1.as_slice(), b"GET, get");
     assert!(request.param(b"id").is_none());
     let routes = [Route::new(b"GET", b"/path", identify).unwrap()];
-    let legacy = crate::routing::dispatch(&routes, &[], &request).unwrap();
+    let legacy = crate::routing::dispatch(&routes, &[], &request, 1).unwrap();
     assert_eq!(legacy.reason, b"404 Not Found");
     assert!(legacy.headers.is_empty());
 }
@@ -603,8 +608,8 @@ fn captures_remain_ranges_in_each_requests_path() {
     let router = builder.build().unwrap();
     let mut first = Request::from_line(b"GET", b"/One/%2F//?rest=other");
     let mut second = Request::from_line(b"GET", b"/two//");
-    router.dispatch(&mut first).unwrap();
-    router.dispatch(&mut second).unwrap();
+    router.dispatch(&mut first, BODY_LIMIT).unwrap();
+    router.dispatch(&mut second, BODY_LIMIT).unwrap();
     assert_eq!(first.param(b"rest").unwrap(), b"%2F//");
     assert_eq!(first.param(b"id").unwrap(), b"One");
     assert_eq!(second.param(b"rest").unwrap(), b"/");
@@ -614,7 +619,12 @@ fn captures_remain_ranges_in_each_requests_path() {
 
 #[cfg(test)]
 fn parse(input: &[u8]) -> Progress {
-    let mut head = Head::new(false);
+    parse_with_limit(input, BODY_LIMIT)
+}
+
+#[cfg(test)]
+fn parse_with_limit(input: &[u8], limit: usize) -> Progress {
+    let mut head = Head::new(false, limit);
     for &byte in input {
         match head.push(byte) {
             Progress::More => (),
@@ -622,6 +632,16 @@ fn parse(input: &[u8]) -> Progress {
         }
     }
     Progress::More
+}
+
+#[test]
+fn configured_cap_follows_head_validation_and_precedes_body_read() {
+    assert!(matches!(parse_with_limit(b"GET / HTTP/1.1\r\nContent-Length: 3\r\n\r\n", 2),
+        Progress::Reject(false)));
+    assert!(matches!(parse_with_limit(b"GET / HTTP/1.0\r\nContent-Length: 3\r\n\r\n", 2),
+        Progress::TooLarge(false)));
+    assert!(matches!(parse_with_limit(b"GET / HTTP/1.0\r\nContent-Length: 2\r\n\r\n", 2),
+        Progress::Complete(_, _)));
 }
 
 #[test]

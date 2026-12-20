@@ -1,23 +1,25 @@
 # Fang
 
-Fang is an experimental HTTP framework for [Rattle](https://github.com/anthropics/rattle). Its verified implementation currently provides a bounded, one-request HTTP/1 exchange, exact method-and-path routing, ordered pre-handler middleware, and explicit fixed-error responses. It is not production-ready, and its API is not stable. Rattle itself is a research preview and warns against production use.
+Fang is an experimental HTTP framework for [Rattle](https://github.com/anthropics/rattle). Its verified implementation provides a bounded one-request HTTP/1 exchange, exact and compiled method/path routing, ordered pre-handler middleware, request/response metadata, bounded JSON text/string helpers, and fixed error responses. A configurable standalone server is in progress and pending hosted verification. Fang is not production-ready, and its API is not stable. Rattle itself is a research preview and warns against production use.
 
 ## Current capabilities
 
 - Parse a bounded HTTP/1.0 or HTTP/1.1 request head and reject ambiguous framing.
-- Route one request to an exact method-and-path handler.
+- Route one request to an exact or compiled method-and-path handler.
 - Compose synchronous middleware that continues, returns a response, or fails.
 - Return bounded response bodies and fixed, redacted protocol/application errors.
 - Expose bounded request bodies, request metadata, response metadata, and JSON text/string helpers.
-- Verify a downstream Rattle consumer and an executable loopback health example on hosted Linux CI.
+- Verify downstream routing, nested-group, and health examples on hosted Linux CI.
 
-The exchange accepts bounded fixed-length request bodies and exposes request headers, query data, validated response metadata, and bounded JSON text/string helpers. A call to `serve_one_with_routes` blocks until a connection arrives and then handles only that connection. Fang does not serve continuously, reuse connections, or run handlers concurrently.
+The exchange accepts bounded fixed-length request bodies and exposes request headers, query data, validated response metadata, and bounded JSON text/string helpers. A call to `serve_one_with_routes` blocks until a connection arrives and then handles only that connection. The candidate serial server handles successive connections but does not reuse connections or run handlers concurrently.
 
-FANG-014 adds an opt-in [compiled router](docs/DESIGN.md#compiled-pattern-routing-pending-hosted-verification) with raw path captures, nested group middleware and method-specific dispatch. The [group example](tests/consumer/group_example.rt) and compiled router are pending hosted verification. Existing exact-route callers do not need to migrate.
+FANG-014 adds an opt-in [compiled router](docs/DESIGN.md#compiled-pattern-routing-implemented-hosted-verification-passed) with raw path captures, nested group middleware and method-specific dispatch. The [group example](tests/consumer/group_example.rt) verifies these behaviors; existing exact-route callers do not need to migrate.
+
+FANG-016 adds a configurable serial [standalone server](docs/DESIGN.md#serial-standalone-server-implementation-pending-hosted-verification) with cooperative stop, per-server body limits, and idle/read/write timeouts. Its implementation and downstream lifecycle checks are pending hosted verification. Stop does not interrupt an active synchronous handler or promise a hard deadline.
 
 ## Quick start
 
-There is no registry package or standalone server yet. A separate Rattle project can use a Fang checkout through Bazel's `local_path_override`; the tested arrangement is in [`tests/consumer/MODULE.bazel`](tests/consumer/MODULE.bazel). It requires the pinned Rattle toolchain and Bazel version documented in [status](docs/STATUS.md#rattle-baseline).
+A separate Rattle project can use a Fang checkout through Bazel's `local_path_override`; the tested arrangement is in [`tests/consumer/MODULE.bazel`](tests/consumer/MODULE.bazel). It requires the pinned Rattle toolchain and Bazel version documented in [status](docs/STATUS.md#rattle-baseline). There is no registry package; standalone server verification is pending.
 
 The executable [`GET /healthz` example](tests/consumer/health_example.rt) creates an exact route and listener, queues a loopback request, calls `fang::serve_one_with_routes`, and checks the full response. Run it in the verified hosted environment from `tests/consumer`:
 

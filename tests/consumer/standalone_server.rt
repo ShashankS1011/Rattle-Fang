@@ -1,0 +1,177 @@
+#![dialect(Rust)]
+
+use fang::{Request, RequestError, Response, Route, RouterBuilder, Server, ServerConfig, Status};
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+const LOOPBACK: &str = "127.0.0.1:0";
+const OK: &[u8] = b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok";
+
+fn connect(address: &SocketAddr) -> io::Result<TcpStream> {
+    let timeout = Duration::from_secs(3);
+    let client = TcpStream::connect_timeout(address, timeout)?;
+    client.set_write_timeout(Some(timeout))?;
+    client.set_read_timeout(Some(timeout))?;
+    Ok(client)
+}
+
+fn expect_eof(client: &mut TcpStream, expected: &[u8]) -> io::Result<()> {
+    let mut wire = Vec::new();
+    client.read_to_end(&mut wire)?;
+    assert_eq!(wire.as_slice(), expected);
+    Ok(())
+}
+
+fn check(address: &SocketAddr, request: &[u8], expected: &[u8]) -> io::Result<()> {
+    let mut client = connect(address)?;
+    client.write_all(request)?;
+    // Keep the write side open: the server must finish without waiting for FIN.
+    expect_eof(&mut client, expected)
+}
+
+fn echo(request: &Request) -> Result<Response, RequestError> {
+    Ok(Response::new(Status::Ok, request.body().to_vec()).unwrap())
+}
+
+fn private(_: &Request) -> Result<Response, RequestError> {
+    let mut response = Response::new(Status::Ok, b"secret".to_vec()).unwrap();
+    response.add_header(b"X-Private", b"secret")?;
+    Ok(response)
+}
+
+fn exercise_clients(address: &SocketAddr) -> io::Result<()> {
+    check(address, b"POST /echo HTTP/1.0\r\nContent-Length:2\r\n\r\nok", OK)?;
+    // The first disallowed length is rejected using just the head.
+    check(address, b"POST /echo HTTP/1.0\r\nContent-Length:3\r\n\r\n",
+        b"HTTP/1.0 413 Content Too Large\r\nConnection: close\r\nContent-Length: 18\r\n\r\nContent Too Large\n")?;
+    check(address, b"GET /private HTTP/1.1\r\nHost:test\r\n\r\n",
+        b"HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 22\r\n\r\nInternal Server Error\n")?;
+    check(address, b"", b"")?;
+    check(address, b"POST /echo HTTP/1.0\r\nContent-Length:2\r\n\r\nx", b"")?;
+    check(address, b"POST /echo HTTP/1.0\r\nContent-Length:2\r\n\r\nok", OK)
+}
+
+fn serve_until_idle_stop() -> io::Result<()> {
+    let mut config = ServerConfig::default();
+    config.request_body_limit = 2;
+    config.response_body_limit = 2;
+    config.idle_timeout = Duration::from_millis(250);
+    let server = Server::bind(LOOPBACK, config)?;
+    let address = server.local_addr()?;
+    assert_ne!(address.port(), 0);
+    eprintln!("Standalone server port: {}", address.port());
+    assert!(Server::bind(address, ServerConfig::default()).is_err());
+    let routes = [
+        Route::new(b"POST", b"/echo", echo).unwrap(),
+        Route::new(b"GET", b"/private", private).unwrap(),
+    ];
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| -> io::Result<()> {
+        let client = scope.spawn(|| {
+            let result = exercise_clients(&address);
+            // No wakeup connection follows the final EOF.
+            thread::sleep(Duration::from_millis(100));
+            stop.store(true, Ordering::Release);
+            result
+        });
+        let served = server.run(&routes, &[], &stop);
+        client.join().unwrap()?;
+        served
+    })
+}
+
+// Function-pointer handlers cannot capture the scoped client's stop flag.
+// Only the single admitted-request case uses these one-way signals.
+static ENTERED: AtomicBool = AtomicBool::new(false);
+static STOP: AtomicBool = AtomicBool::new(false);
+static FINISHED: AtomicBool = AtomicBool::new(false);
+
+fn admitted(_: &Request) -> Result<Response, RequestError> {
+    ENTERED.store(true, Ordering::Release);
+    while !STOP.load(Ordering::Acquire) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let response = Response::new(Status::Ok, b"ok".to_vec()).unwrap();
+    FINISHED.store(true, Ordering::Release);
+    Ok(response)
+}
+
+fn request_and_stop(address: &SocketAddr) -> io::Result<()> {
+    let mut client = connect(address)?;
+    client.write_all(b"GET /item/1 HTTP/1.0\r\n\r\n")?;
+    for _ in 0..1000 {
+        if ENTERED.load(Ordering::Acquire) {
+            STOP.store(true, Ordering::Release);
+            return expect_eof(&mut client, OK);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    Err(io::ErrorKind::TimedOut.into())
+}
+
+fn serve_until_admitted_stop() -> io::Result<()> {
+    let server = Server::bind(LOOPBACK, ServerConfig::default())?;
+    let address = server.local_addr()?;
+    let mut builder = RouterBuilder::new(&[]);
+    builder.add_pattern(b"GET", b"/item/:id", admitted, &[]).unwrap();
+    let router = builder.build().unwrap();
+    thread::scope(|scope| -> io::Result<()> {
+        let client = scope.spawn(|| {
+            let result = request_and_stop(&address);
+            STOP.store(true, Ordering::Release);
+            result
+        });
+        let served = server.run_with_router(&router, &STOP);
+        let finished_on_return = FINISHED.load(Ordering::Acquire);
+        client.join().unwrap()?;
+        served?;
+        assert!(finished_on_return);
+        Ok(())
+    })
+}
+
+fn trickle_request_until_total_read_timeout(address: &SocketAddr) -> io::Result<()> {
+    let mut client = connect(address)?;
+    client.write_all(b"G")?;
+    for &byte in b"ET /xy" {
+        thread::sleep(Duration::from_millis(150));
+        client.write_all(&[byte])?;
+    }
+
+    client.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let mut byte = [0; 1];
+    assert_eq!(client.read(&mut byte)?, 0);
+    Ok(())
+}
+
+fn serve_until_total_read_timeout() -> io::Result<()> {
+    let mut config = ServerConfig::default();
+    config.idle_timeout = Duration::from_secs(2);
+    config.read_timeout = Duration::from_millis(1200);
+    let server = Server::bind(LOOPBACK, config)?;
+    let address = server.local_addr()?;
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| -> io::Result<()> {
+        let client = scope.spawn(|| {
+            let result = trickle_request_until_total_read_timeout(&address);
+            stop.store(true, Ordering::Release);
+            result
+        });
+        let served = server.run(&[], &[], &stop);
+        client.join().unwrap()?;
+        served
+    })
+}
+
+fn main() -> io::Result<()> {
+    let mut invalid = ServerConfig::default();
+    invalid.request_body_limit = 0;
+    assert!(matches!(Server::bind(LOOPBACK, invalid), Err(e) if e.kind() == io::ErrorKind::InvalidInput));
+    assert!(Server::bind("127.0.0.1:not-a-port", ServerConfig::default()).is_err());
+    serve_until_idle_stop()?;
+    serve_until_total_read_timeout()?;
+    serve_until_admitted_stop()
+}

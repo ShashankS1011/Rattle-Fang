@@ -8,7 +8,7 @@ Fang is an experimental framework under development. Its [HTTP exchange](../src/
 - The [getting-started guide](GETTING_STARTED.md) covers the verified downstream health endpoint example. The example and API do not imply production suitability or API stability.
 - There is no installable Fang package.
 - FANG-010 implementation is in progress; publication is blocked because effective tag protection is not verified. The [source release workflow](../.github/workflows/release.yml) targets `v0.1.0`; its [hosted reproduction procedure](../CONTRIBUTING.md#reproduce-the-source-release) distinguishes PR checks from verification of the published assets. No release tag has been pushed.
-- Fang can execute a one-shot routed loopback exchange, but cannot yet run a standalone application server. It is not production-ready or recommended for deployment.
+- Fang has a candidate serial standalone server implementation whose lifecycle checks await hosted verification. It is not production-ready or recommended for deployment.
 
 Upstream [Rattle](https://github.com/anthropics/rattle) is a research preview and warns against using it for production use cases.
 
@@ -94,9 +94,10 @@ The [project plan](../PLAN.md) defines the sequence:
 - In progress, publication blocked: a reproducible source-only `v0.1.0` release under the owner-approved Apache-2.0 license (FANG-010); the exact external prerequisite is an effective rule that restricts tag creation and prevents updates/deletion, including bypasses.
 - Complete: bounded fixed-length request bodies (FANG-012); exact-head hosted checks passed.
 - Complete: request metadata and safe response helpers (FANG-013); exact-head hosted checks passed.
-- Pending hosted verification: FANG-014's [compiled router](DESIGN.md#compiled-pattern-routing-pending-hosted-verification). The root `//:protocol_test` includes pattern and dispatch checks; the dependent [group example](../tests/consumer/group_example.rt) adds exact wire checks under `//:group_example_test`. Earlier exact-router results do not verify these targets at this revision.
+- Complete: FANG-014's [compiled router](DESIGN.md#compiled-pattern-routing-implemented-hosted-verification-passed); exact-head hosted checks passed, including root `//:protocol_test` and downstream `//:group_example_test`.
 - Complete: [bounded JSON validation and string helpers](DESIGN.md#bounded-json-implemented-hosted-verification-passed) (FANG-015); exact-head hosted checks passed.
-- Planned: a continuous standalone server and bounded concurrent lifecycle (FANG-016, FANG-019).
+- In progress: [serial standalone server](DESIGN.md#serial-standalone-server-implementation-pending-hosted-verification) with cooperative stop, configured limits, and timeouts (FANG-016); hosted verification pending.
+- Planned: bounded concurrent lifecycle (FANG-019).
 - Planned: scoped state/middleware and explicit security policies (FANG-017–018, FANG-022).
 - Planned: persistent HTTP/1, chunked bodies, streaming/SSE, files/uploads, transport evaluation, and performance baselines (FANG-020–027).
 
