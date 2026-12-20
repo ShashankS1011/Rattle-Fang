@@ -6,6 +6,8 @@ The [documentation workflow](.github/workflows/docs.yml) runs on pull requests a
 
 The checker skips links and headings inside backtick and tilde fences at the top level, in explicitly marked blockquotes, and in a single list item with space-indented continuation lines. It also checks final newlines and trailing whitespace. It does not fetch external links, parse all Markdown syntax, or run the Rattle toolchain.
 
+The [documentation website workflow](.github/workflows/docs-site.yml) builds the Astro/Starlight site on pull requests and publishes successful builds from `master` to GitHub Pages. The site stages the Markdown sources already tracked in this repository; edit those source documents instead of maintaining a second copy under `site/`. Website dependencies are pinned separately from the Rattle toolchain.
+
 On pull requests, the classifier from the PR base commit selects expensive jobs from the merge-base diff to the exact PR head. Markdown (`.md` and `.mdx`) other than the root `README.md`, the documentation workflow, and the documentation checker and its fixtures do not trigger expensive jobs. The consumer check executes the application example embedded in the root README, so README changes trigger exchange, consumer and archive checks. Other files under `docs/` follow the same rules as files elsewhere.
 
 Root tests run `exchange`; consumer-only tests and build files run `consumer`; Fang source, root build files, and unknown paths run both. Each of these changes also triggers archive checks. Changes to the [baseline workflow](.github/workflows/rattle-baseline.yml) run the Rattle prerequisite smoke checks. Unneeded jobs remain visible as skipped. An unavailable or invalid classification runs all expensive checks. The workflow definitions themselves still require review.
@@ -32,6 +34,19 @@ The [source release workflow](.github/workflows/release.yml) packages the tracke
 1. **Before tagging:** pull requests that change source, build files, tests, the root `README.md`, unknown paths, `.github/workflows/release.yml`, `scripts/package-source.sh`, `LICENSE`, or a `.gitattributes` file run `package` and `reproduce` on separate GitHub-hosted `ubuntu-24.04` runners against the PR head commit. Both use the [packaging script](scripts/package-source.sh): `git archive` takes metadata from the commit, fixes the prefix and tar mode mask, and pipes the result through `gzip -n -6` to omit the compression timestamp and filename. `sha256sum` records the archive digest and basename; the workflow summary records Git, gzip, tar, and SHA-256 tool versions.
 2. **Publish:** before tagging, verify that an active repository tag-protection rule restricts creation of `v0.1.0` to an authorized publisher and prevents updates or deletion, including bypasses that could move or remove the tag while CI runs. After required review, passing checks, and merge, the maintainer pushes a new **lightweight** `v0.1.0` tag pointing directly to the reviewed commit on `master`. Do not move or recreate the tag. The tag push rebuilds and compares both files and tests the extracted candidate before a separate job creates the GitHub release. Only that job can write; it neither checks out source nor executes the archive.
 3. **Reproduce after publication:** request a read-only run with `gh workflow run release.yml --repo hvckfy/Rattle-Fang --ref v0.1.0`. This dispatches the work to GitHub-hosted Linux; do not build, package, or validate locally. Open the **Source release** run for the tag. Require `package` and `reproduce` to pass and `publish` to be skipped. The reproduction job compares both regenerated files byte for byte with the published assets and records the archive SHA-256 in its summary.
+
+## Release readiness
+
+Before tagging a release, verify each item against the exact commit being released and record the evidence in its release pull request:
+
+- [ ] Rebuild the source archive and checksum from the tag on GitHub-hosted Linux; verify the separate reproduction run matches both published assets byte for byte.
+- [ ] Review the README, getting-started guide, design/API reference, status, and documentation website for claims that match the verified implementation; identify the API as unstable until the roadmap permits a stability claim.
+- [ ] List supported behavior, concrete limits, and known gaps for request framing, connection reuse, concurrency, shutdown, security boundaries, and unsupported transports. Do not imply production readiness or unsupported HTTP/2, TLS, or asynchronous I/O.
+- [ ] Confirm interoperability with the tested independent HTTP client and exact HTTP/1 request/response cases; state untested clients and protocols as limitations.
+- [ ] Require the named proof-enabled root, exchange, consumer, documentation, package, and extracted-archive checks to pass on the release commit.
+- [ ] Build and run every example presented as verified documentation using the hosted consumer or example checks; remove or clearly label any example that cannot be executed.
+- [ ] If performance results are published, link the exact benchmark run and artifacts and retain the workload, runner configuration, repeated measurements, variance, and limitations. Do not use shared-runner performance as an unverified release gate.
+- [ ] Verify the repository's required tag-protection rule and authorized publisher before enabling release publication.
 
 The checks run from the extracted archive: documentation fixtures and links, protocol and loopback exchange tests, the separate consumer build, routing and middleware checks, and the health example. See the [toolchain pins and proof settings](docs/STATUS.md#rattle-baseline). A matching archive alone does not establish that these checks passed.
 
