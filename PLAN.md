@@ -127,7 +127,7 @@ Gin is the functional reference; Echo, Chi, and Axum provide alternative designs
 | Security policies | Gin trusted-proxy configuration and extensions; Echo and Tower HTTP provide CORS, body limits, request IDs, rate limits, and security headers; Chi exposes opt-in middleware. | **Implemented:** strict framing/Host validation, fixed bounds, and per-server body limits/timeouts. **Not implemented:** trusted proxies, authentication/session policy, CORS, rate limiting, or compression. **Planned:** scoped policies (FANG-022) and relevant protocol gates (FANG-012, FANG-020–021). Authentication primitives, sessions, and compression remain separate feasibility decisions. |
 | Files, templates, and uploads | Gin/Echo render templates and handle uploads; Chi can mount `net/http.FileServer`; Axum examples use Tower file services and feature-gated multipart extraction. | **Not implemented:** static files, templates, downloads, or multipart. **Planned:** rooted static files and escaped template integration (FANG-024), then bounded multipart and upload cleanup (FANG-025). Verify filesystem and path semantics first. |
 | Lifecycle, streaming, and upgrades | Gin/Echo/Chi use host server shutdown and streaming facilities; Axum exposes graceful serving, SSE, and feature-gated WebSockets. | **Implemented:** one synchronous exchange per accepted connection, serial serving, and opt-in fixed-worker concurrency with bounded FIFO admission and cooperative queued-work cutoff (FANG-016, FANG-019); no streaming or upgrades. **Planned:** streaming/SSE (FANG-023) and WebSocket/transport feasibility (FANG-026). |
-| Testing and performance | All four projects provide wire, router, or service tests; Gin, Echo, Chi, and Axum maintain benchmarks. | **Implemented:** parser, loopback, downstream-consumer, middleware, exact-wire, and executable-example checks on hosted Linux. **Not measured:** throughput, latency, or memory. **Planned:** deterministic dispatch tests and a reproducible benchmark baseline (FANG-014, FANG-027); do not add hard thresholds until runner variance is measured. |
+| Testing and performance | All four projects provide wire, router, or service tests; Gin, Echo, Chi, and Axum maintain benchmarks. | **Implemented:** parser, loopback, downstream-consumer, middleware, exact-wire, and executable-example checks on hosted Linux. **No verified benchmark run:** see [benchmark methodology and results](docs/benchmarks.md). Core roadmap: comparative measurement and reporting, profiling, and measurement-guided networking (FANG-027, FANG-029–031). |
 
 ### Pinned Rattle constraints
 
@@ -235,12 +235,6 @@ Every implementation task requires proof-enabled checks on GitHub-hosted `ubuntu
   - **Dependencies:** FANG-016, FANG-019.
   - **Acceptance:** Either an independently reviewed, hosted interoperability prototype meets documented security/proof criteria, or the exact upstream limitation and reason to defer each protocol are recorded. HTTP/2 and WebSockets are not claimed without successful end-to-end checks.
 
-- [ ] **FANG-027: Establish reproducible performance and robustness baselines** — Planned
-  - **Objective:** Measure real framework costs and automate useful boundary exploration.
-  - **Scope:** Hosted benchmarks for route lookup, request parse, middleware, loopback latency/throughput and memory where measurable; investigate deterministic property/fuzz tooling available at the pinned revision.
-  - **Dependencies:** FANG-014, FANG-019, FANG-020.
-  - **Acceptance:** Record runner/toolchain pins, workload, repeated measurements and variance; add fuzz/property tests only when a supported harness is demonstrated. Do not publish unsupported comparisons or set thresholds before runner stability is measured.
-
 ### Phase 10: Developer experience
 
 - [ ] **FANG-028: Add a high-level App API** — In progress
@@ -248,6 +242,34 @@ Every implementation task requires proof-enabled checks on GitHub-hosted `ubuntu
   - **Scope:** Add an owning `App` setup facade with common HTTP method registration, custom-method registration, existing `RouteGroup` composition, ordered router middleware, bounded text/no-content response helpers, a safe loopback startup default and explicit-address startup. Delegate dispatch, framing, middleware/error policy, connection reuse and limits to the existing compiled router and server; expose `into_router` for advanced server configuration. Preserve existing `serve_one*`, `RouterBuilder`, and `Server` APIs. Keep a realistic minimal example within 10–15 lines of idiomatic Rattle; no parallel context, router, server, or response-framing implementation.
   - **Dependencies:** FANG-014, FANG-016, FANG-017, FANG-018, FANG-020.
   - **Acceptance:** A proof-enabled downstream target compiles and runs the exact documented minimal example; a separate loopback consumer test covers method helpers/custom methods, nested groups, middleware order and early/error behavior, state isolation, misses/parser bypass, response helpers/limits, HEAD and 204 framing, and normal startup failures. Preserve close-after-one low-level APIs. Run named root, consumer, docs, package, and extracted-archive checks on the pinned hosted Linux toolchain. Update README and getting-started/design/status documentation only with behavior verified by those checks.
+
+### Phase 11: Core performance engineering and network runtime
+
+Measure the public runtime before changing it. Keep benchmark correctness checks separate from noisy shared-runner performance observations. Include changes to accept, admission, workers, and request/response memory use in this core sequence rather than treating performance as an optional extension.
+
+- [ ] **FANG-027: Establish a reproducible Fang vs. Gin baseline** — In progress
+  - **Objective:** Measure observable HTTP behavior and end-to-end costs using the actual public application and server APIs.
+  - **Scope:** Pinned, optimized proof-enabled Fang and release-mode Gin, one loopback runner, identical plaintext and static JSON responses, the same client, HTTP/1.1 keep-alive and new TCP at 1 and 16 concurrent clients. Warm up each fresh process, then measure each scenario at least twice per framework in alternating order. Record throughput, average and P50/P95/P99 latency, successes/errors, server CPU, peak RSS, and executable size; unavailable metrics carry a reason.
+  - **Dependencies:** FANG-019, FANG-020, FANG-028.
+  - **Acceptance:** The [dedicated GitHub-hosted workflow](.github/workflows/benchmarks.yml) builds `//:fang_server` and the Go fixtures once; the request-generator tests and routine workload pass exact response and count checks in both orders. Verify suite execution against the exact PR head and applicable `master` pushes; docs-only changes do not ordinarily start the suite. Review pins, server configuration, connection reuse, raw logs, structured JSON, summary, artifact retention, and repro instructions. Do not gate on performance thresholds. Docs CI passes; [publish only verified results](docs/benchmarks.md#latest-verified-results).
+
+- [ ] **FANG-029: Verify the extended Gin comparison and automate reporting** — In progress
+  - **Objective:** Track concurrency scaling and make each comparison traceable to its hosted measurements.
+  - **Scope:** Manual extension to 64, 256, and 1024 clients in both connection modes. Distinguish serving fixed JSON bytes from object serialization or binding; compare the latter only if matching functionality becomes available. Report repeated measurements, relative deltas, and runner variance without automatic performance gates or automatic commits.
+  - **Dependencies:** FANG-027; equivalent serializers only for any future object serialization case.
+  - **Acceptance:** Dispatch the extended matrix on GitHub-hosted `ubuntu-24.04`, verify correctness, repeated alternating order, artifacts and summary, and document exact tested commits, toolchain, server config, both payloads and connection modes, and relative deltas. Update the committed results snapshot from verified artifacts only and link its exact run and attempt. Record any unsupported case with evidence rather than omitting it silently.
+
+- [ ] **FANG-030: Profile runtime bottlenecks before optimization** — Planned
+  - **Objective:** Determine whether listener waiting, admission/worker scheduling, parsing, middleware/dispatch, response construction, or allocation dominates measured cases.
+  - **Scope:** Use the verified end-to-end matrix and add targeted hosted measurements as needed. Check profiler permissions, sampling overhead, and attribution on the pinned compiler first. The pinned [Rattle guide](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/GUIDE.md#what-is-missing) describes function names but no line or unwind tables; inlined code is attributed to the caller. If stack/line attribution or runner counters are unavailable, record why and use bounded instrumentation or targeted benchmarks as separately labeled evidence.
+  - **Dependencies:** FANG-027; FANG-029 for claims about extended concurrency.
+  - **Acceptance:** Publish reproducible profiles or targeted measurements with exact revisions, named hosted commands, overhead/attribution limits, repeated baseline samples, and the evidence for the next change. Separate measured bottlenecks from hypotheses and preserve proof-enabled tests.
+
+- [ ] **FANG-031: Evaluate responsive network scheduling and apply measured improvements** — Planned
+  - **Objective:** Improve latency and resource use where FANG-030 demonstrates a bottleneck without changing public server semantics or weakening proofs.
+  - **Scope:** Compare single-descriptor blocking `poll` for listener readiness (and its shutdown trade-off) with blocking `accept` on a dedicated thread, supported wake methods, native async and scheduling, and event-driven readiness. Evaluate worker/admission queue design and buffer reuse separately. The pinned Linux `std` exposes raw [poll](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/std/src/os/linux.rt#L5499-L5514), [epoll](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/std/src/os/linux.rt#L2020-L2237), and wake primitives including `pipe2`, `eventfd`, `socketpair`, and `signalfd4`. Examine `#[partial] #[unconfined]` and `specs.linux.Made` raw-buffer contracts: do not infer a ready-event relation. Determine whether a safe wrapper/spec can establish the needed behavior under the existing contracts, or document the precise missing guarantee. Event-driven serving is a candidate, not predetermined.
+  - **Dependencies:** FANG-019, FANG-020, FANG-027, FANG-030.
+  - **Acceptance:** Record feasibility evidence and the selected bounded change or reason to defer it. For changes, show profile-backed before/after results under the same hosted workload and toolchain without hard CI thresholds. Run named proof-enabled protocol, downstream consumer, lifecycle and benchmark checks for routing/framing equivalence, idle/active stop, queue/drain and overload behavior, timeouts, and resource bounds. Do not introduce unverified FFI or disable proofs to obtain a result.
 
 ## MVP non-goals
 
