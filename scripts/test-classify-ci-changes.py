@@ -86,6 +86,25 @@ class ClassifierTests(unittest.TestCase):
                     self.write(path)
                 self.assert_outputs(self.common, self.commit(), *enabled)
 
+    def test_readme_prose_only_skips_expensive_checks(self):
+        sample = "#![dialect(Rust)]\nfn main() {}\n"
+        self.write("README.md", f"Before.\n\n```rattle\n{sample}```\n")
+        base = self.commit()
+        self.write("README.md", f"Updated prose only.\n\n```rattle\n{sample}```\n")
+        self.assert_outputs(base, self.commit())
+
+    def test_readme_sample_change_runs_expensive_checks(self):
+        self.write("README.md", "```rattle\nfn main() {}\n```\n")
+        base = self.commit()
+        self.write("README.md", "```rattle\nfn main() { let changed = true; }\n```\n")
+        self.assert_outputs(base, self.commit(), "exchange", "consumer", "release")
+
+    def test_ambiguous_readme_sample_fails_safe(self):
+        self.write("README.md", "```rattle\nfn main() {}\n```\n")
+        base = self.commit()
+        self.write("README.md", "```rattle\nfn main() {}\n```\n```rattle\nfn other() {}\n```\n")
+        self.assert_outputs(base, self.commit(), "exchange", "consumer", "release")
+
     def test_uses_merge_base_and_exact_head(self):
         self.write("src/base-only.rt")
         base = self.commit()

@@ -17,9 +17,6 @@ def classify(paths):
         elif path.rsplit("/", 1)[-1] == ".gitattributes":
             # Attributes can affect both checkout and archive contents.
             checks.update(exchange=True, consumer=True, release=True)
-        elif path == "README.md":
-            # The consumer verifies the executable example embedded in README.
-            checks.update(exchange=True, consumer=True, release=True)
         elif (
             path.startswith("site/")
             or path.lower().endswith((".md", ".mdx"))
@@ -42,6 +39,43 @@ def classify(paths):
     return checks
 
 
+def readme_rattle_sample(revision):
+    """Return the sole fenced Rattle example, or None when it is ambiguous."""
+    result = subprocess.run(
+        ["git", "show", f"{revision}:README.md"],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    if result.returncode:
+        return None
+    try:
+        lines = result.stdout.decode("utf-8").splitlines(keepends=True)
+    except UnicodeDecodeError:
+        return None
+
+    samples = []
+    index = 0
+    while index < len(lines):
+        opening = lines[index].rstrip("\r\n")
+        if not opening.startswith("```"):
+            index += 1
+            continue
+        info = opening[3:].strip()
+        closing = index + 1
+        while closing < len(lines):
+            candidate = lines[closing].rstrip("\r\n")
+            if candidate.startswith("```") and not candidate[3:].strip():
+                break
+            closing += 1
+        if closing == len(lines):
+            return None
+        if info.lower() == "rattle":
+            samples.append("".join(lines[index + 1:closing]))
+        index = closing + 1
+    return samples[0] if len(samples) == 1 else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base")
@@ -56,8 +90,15 @@ def main():
         check=True,
         stdout=subprocess.PIPE,
     )
-    paths = (os.fsdecode(path) for path in diff.stdout.split(b"\0") if path)
-    outputs = "".join(f"{name}={str(value).lower()}\n" for name, value in classify(paths).items())
+    paths = [os.fsdecode(path) for path in diff.stdout.split(b"\0") if path]
+    checks = classify(paths)
+    if "README.md" in paths and (
+        (sample := readme_rattle_sample(args.base)) is None
+        or sample != readme_rattle_sample(args.head)
+    ):
+        # If either sample is missing or ambiguous, retain the expensive checks.
+        checks.update(exchange=True, consumer=True, release=True)
+    outputs = "".join(f"{name}={str(value).lower()}\n" for name, value in checks.items())
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as file:
         file.write(outputs)
     print(outputs, end="")
