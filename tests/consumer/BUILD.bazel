@@ -8,6 +8,13 @@ rattle_binary(
     deps = ["@fang//:fang", "@rattle//library/std"],
 )
 
+rattle_binary(
+    name = "app_concurrent_example",
+    root = "app_concurrent_example.rt",
+    srcs = ["app_concurrent_example.rt"],
+    deps = ["@fang//:fang", "@rattle//library/std"],
+)
+
 program_test(
     name = "app_loopback",
     root = "app_loopback.rt",

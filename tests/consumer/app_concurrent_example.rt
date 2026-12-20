@@ -1,0 +1,21 @@
+#![dialect(Rust)]
+
+use fang::{App, ApplicationError, ConcurrentConfig, Request, RequestValues, Response};
+use std::io;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+fn health(_: &Request, _: &mut RequestValues) -> Result<Response, ApplicationError> {
+    Response::text("ready\n")
+}
+
+fn main() -> io::Result<()> {
+    let mut app = App::new();
+    app.get(b"/healthz", health)?;
+    let stop = AtomicBool::new(false);
+    app.run_concurrent_on(
+        "127.0.0.1:8081",
+        &stop,
+        ConcurrentConfig { workers: 4, queue_capacity: 64, drain_timeout: Duration::from_secs(5) },
+    )
+}
