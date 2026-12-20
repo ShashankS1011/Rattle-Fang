@@ -32,7 +32,7 @@ fn rejected_exchange() -> io::Result<()> {
     check(b"HEAD / HTTP/1.0\r\n",
         b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\n\r\n")?;
     check(b"GET / HTTP/1.1\r\n\r\n", BAD)?;
-    check(b"GET / HTTP/1.0\r\nContent-Length: 1\r\n", BAD)?;
+    check(b"GET / HTTP/1.0\r\nContent-Length: 1\r\n", b"")?;
     check(b"GET / HTTP/1.0\r\nX: incomplete", b"")
 }
 

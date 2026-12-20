@@ -112,6 +112,134 @@ Documentation checks do not verify the Rattle toolchain. Pass and merge the pinn
   - **Deliverables:** A tagged release produced by the [hosted workflow](.github/workflows/release.yml) and [hosted reproduction instructions](CONTRIBUTING.md#reproduce-the-source-release).
   - **Acceptance:** Remote Linux CI produces and reproduces the release from its tag. Review confirms all MVP conditions are met.
 
+## Framework feature-parity matrix
+
+Gin is the functional reference; Echo, Chi, and Axum provide alternative designs and behavior. Fang does not copy their APIs. Representative sources are the [Gin API and guides](https://pkg.go.dev/github.com/gin-gonic/gin), [Echo guides and API](https://echo.labstack.com/guide/), [Chi router and middleware API](https://pkg.go.dev/github.com/go-chi/chi/v5), and [Axum API and examples](https://docs.rs/axum/latest/axum/). HTTP server behavior supplied by Go's `net/http` or Axum's Tower dependencies is identified as ecosystem support, not as functionality owned by those routers.
+
+| Capability | Representative framework behavior | Fang state and roadmap |
+| --- | --- | --- |
+| Server and protocol | Gin `Engine.Run`/TLS; Echo `Start`/`Shutdown`; Chi implements `net/http.Handler`; Axum `serve` supports configured HTTP transports. | **Implemented:** bounded HTTP/1 subset and one request per call. **Planned:** request bodies (FANG-012), standalone serial serving (FANG-016), concurrency/shutdown (FANG-019), keep-alive/chunking (FANG-020–021). TLS/HTTP/2/3 are not implemented; evaluate supported integrations in FANG-026. |
+| Routing | Gin and Echo groups and parameters; Chi `Group`, `Route`, `Mount`; Axum captures, nesting, merge, and fallbacks. | **Implemented:** ordered exact method/path matching. **Planned:** method-specific parameter routes, groups, precedence, conflicts, 404/405/`Allow` behavior (FANG-014). |
+| Request and response | Gin/Echo contexts expose request data and response helpers; Chi composes standard request/response types; Axum uses extractors and `IntoResponse`. | **Implemented:** read-only method, target, and path; bounded owned response body; fixed status set. **Planned:** bounded request body (FANG-012), headers/query/cookies, validated status/response metadata, text/HTML/binary and negotiation helpers (FANG-013), explicit application state (FANG-017). |
+| Binding and representation | Gin/Echo bind query, forms, and JSON with validation; Chi uses standard or separate codecs; Axum provides typed query/form/JSON extractors. | **Not implemented:** body parsing, decoded query/form data, JSON/XML, or validation. **Planned:** body framing (FANG-012), query/form helpers (FANG-013), bounded JSON and an XML/codec feasibility assessment (FANG-015). No compatible codec dependency is assumed. |
+| Middleware and errors | Gin supports ordered middleware, abort, and recovery; Echo supports global/group/route middleware and central error handling; Chi composes `http.Handler`; Axum composes Tower layers and error mapping. | **Implemented:** matched-route pre-handler callbacks, short-circuiting, fallible handlers, fixed redacted errors. **Planned:** state, handler scope, and error mapping (FANG-017–018). Rattle panics abort and cannot provide unwind-based recovery. |
+| Security policies | Gin trusted-proxy configuration and extensions; Echo and Tower HTTP provide CORS, body limits, request IDs, rate limits, and security headers; Chi exposes opt-in middleware. | **Implemented:** strict framing/Host validation, fixed bounds, and non-reflecting defaults. **Not implemented:** configurable limits/timeouts, trusted proxies, authentication/session policy, CORS, rate limiting, or compression. **Planned:** server settings (FANG-016), scoped policies (FANG-022), and relevant protocol gates (FANG-012, FANG-020–021). Authentication primitives, sessions, and compression remain separate feasibility decisions. |
+| Files, templates, and uploads | Gin/Echo render templates and handle uploads; Chi can mount `net/http.FileServer`; Axum examples use Tower file services and feature-gated multipart extraction. | **Not implemented:** static files, templates, downloads, or multipart. **Planned:** rooted static files and escaped template integration (FANG-024), then bounded multipart and upload cleanup (FANG-025). Verify filesystem and path semantics first. |
+| Lifecycle, streaming, and upgrades | Gin/Echo/Chi use host server shutdown and streaming facilities; Axum exposes graceful serving, SSE, and feature-gated WebSockets. | **Implemented:** one synchronous exchange per accepted connection; no server loop, cancellation, streaming, or upgrade. **Planned:** serial serving (FANG-016), bounded concurrency/shutdown (FANG-019), streaming/SSE (FANG-023), and WebSocket/transport feasibility (FANG-026). |
+| Testing and performance | All four projects provide wire, router, or service tests; Gin, Echo, Chi, and Axum maintain benchmarks. | **Implemented:** parser, loopback, downstream-consumer, middleware, exact-wire, and executable-example checks on hosted Linux. **Not measured:** throughput, latency, or memory. **Planned:** deterministic dispatch tests and a reproducible benchmark baseline (FANG-014, FANG-027); do not add hard thresholds until runner variance is measured. |
+
+### Pinned Rattle constraints
+
+The [pinned Rattle guide](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/GUIDE.md), [reference](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/REFERENCE.md), and `std` sources establish blocking TCP and socket timeouts, `Read`/`Write`, OS threads, synchronization, filesystem access, and Linux signals. They do not provide an HTTP server, TLS, JSON/XML codec, template engine, or package manager. FFI contracts are axioms and the executable has no theorem covering foreign code; do not treat FFI TLS as verified. Panics abort without unwinding. `Signals::new` must run before the first thread spawn. These are constraints to verify in each feature's hosted acceptance tests, not blanket claims that all corresponding features are impossible.
+
+## Post-MVP milestones
+
+Every implementation task requires proof-enabled checks on GitHub-hosted `ubuntu-24.04`, explicit affected Fang and consumer targets, regression coverage, and documentation of actual limits. Add an executable example when it demonstrates user-visible behavior. Keep the existing read-only toolchain baseline and do not weaken proofs. Tasks are Planned until work starts.
+
+### Phase 6: Request and application foundations
+
+- [ ] **FANG-012: Read bounded Content-Length request bodies** — In progress
+  - **Objective:** Let handlers inspect bounded request payloads without weakening framing or deadlines.
+  - **Scope:** Accept one decimal `Content-Length` within a documented limit; read exactly that many bytes under the existing monotonic read budget; expose owned body bytes. Reject duplicates, lists, invalid lengths, `Transfer-Encoding`, `Expect`, and `Upgrade`; preserve close-after-one semantics.
+  - **Dependencies:** FANG-009.
+  - **Acceptance:** Hosted protocol and consumer tests cover absent/zero length, exact limit, over-limit, duplicate and malformed lengths, fragmented reads, premature EOF, bytes after the declared body, and deadline behavior. Fixed errors never reflect input.
+
+- [ ] **FANG-013: Add request metadata and response helpers** — Planned
+  - **Objective:** Provide safe access to common headers/query data and practical response metadata.
+  - **Scope:** Case-insensitive request-header access, raw query and bounded query decoding, validated response headers/statuses, content type, redirect, and cookie helpers. Reject header injection and ambiguous values.
+  - **Dependencies:** FANG-012.
+  - **Acceptance:** Consumer tests verify repeated/missing headers, percent-decoding boundaries, safe header serialization, redirects/cookies, method/version status behavior, and fixed errors; examples demonstrate a query-driven response.
+
+- [ ] **FANG-014: Add dynamic routes, groups, and dispatch tests** — Planned
+  - **Objective:** Support useful REST route structures with predictable behavior.
+  - **Scope:** Named path parameters, wildcard routes, nested groups, group middleware composition, duplicate/conflict detection, deterministic precedence, method-not-allowed, and an `Allow` header. Keep the existing exact-route behavior compatible.
+  - **Dependencies:** FANG-013.
+  - **Acceptance:** Unit and external-consumer tests cover route precedence, prefix boundaries, malformed/duplicate captures, group order, conflicts, 404/405, and unchanged exact matching. Keep wire tests for observable status and headers.
+
+- [ ] **FANG-015: Add bounded JSON handling** — Planned
+  - **Objective:** Support common JSON APIs with explicit size and failure behavior.
+  - **Scope:** Select or implement only a codec verified against pinned Rattle; provide JSON request/response helpers and basic validation without reflection or generated macros unless proven available. Assess XML independently and include it only if a maintained compatible codec and clear consumer need are established.
+  - **Dependencies:** FANG-012, FANG-013.
+  - **Acceptance:** Hosted consumer tests execute valid and malformed JSON requests, wrong content types, boundary sizes, serialization round trips, and redacted errors. Any dependency requires a pinned-source/toolchain/license review before adoption.
+
+- [ ] **FANG-016: Run a configurable standalone server** — Planned
+  - **Objective:** Let an independent Rattle application accept requests continuously.
+  - **Scope:** Configurable address/port, serial accept-and-dispatch loop, explicit request/response limits and idle/read/write timeout settings, listener errors, and a documented stop contract. No concurrency claim in this task.
+  - **Dependencies:** FANG-012, FANG-013.
+  - **Acceptance:** A downstream executable binds an ephemeral loopback port, handles multiple client connections through one server instance, verifies configured limits/timeouts and startup failures, then stops deterministically. Check all socket and cancellation assumptions on the pinned runner.
+
+### Phase 7: Application state and server lifecycle
+
+- [ ] **FANG-017: Add request-scoped state and application errors** — Planned
+  - **Objective:** Allow handlers to share explicit state and carry structured internal errors without leaking them.
+  - **Scope:** Design owned/captured handler state and request-scoped values using proven Rattle closure, lifetime, and synchronization contracts; map typed errors to safe responses. Avoid globals and preserve the simple route constructor where possible.
+  - **Dependencies:** FANG-014, FANG-016.
+  - **Acceptance:** Separate consumer tests prove state ownership, per-request isolation, handler/error mapping, panic limitations, and no diagnostic or request-data disclosure.
+
+- [ ] **FANG-018: Scope middleware and configurable error handling** — Planned
+  - **Objective:** Support reusable policies at application, group, and route scope.
+  - **Scope:** Global/group/route order, around-handler or explicitly pre/post semantics, configurable not-found/method-not-allowed/error handlers, and safe defaults. Do not promise panic recovery.
+  - **Dependencies:** FANG-014, FANG-017.
+  - **Acceptance:** Hosted tests prove exact order, short-circuit, response finalization, fallible middleware/handler mapping, unmatched-route policies, HEAD framing, and redaction.
+
+- [ ] **FANG-019: Add bounded concurrent serving and shutdown** — Planned
+  - **Objective:** Handle independent connections concurrently and stop without leaking resources.
+  - **Scope:** Verified thread ownership, bounded workers/queue, overload behavior, listener wake/stop, signal registration order, connection cleanup, and a documented drain deadline. Do not claim interruption of synchronous user handlers unless verified.
+  - **Dependencies:** FANG-016, FANG-017.
+  - **Acceptance:** Hosted loopback tests exercise parallel clients, configured capacity, overload, accept failure, orderly stop during idle and active requests, and resource cleanup under repeated runs.
+
+### Phase 8: HTTP/1.1 and response delivery
+
+- [ ] **FANG-020: Support persistent HTTP/1 connections** — Planned
+  - **Objective:** Reuse connections safely after request framing is complete.
+  - **Scope:** HTTP/1.0/1.1 keep-alive semantics, per-request deadlines, bounded requests per connection, idle timeout, and no ambiguous pipelining unless explicitly supported.
+  - **Dependencies:** FANG-012, FANG-016, FANG-019.
+  - **Acceptance:** Two-or-more sequential requests on one socket produce exact separate responses; client close, idle expiry, malformed second request, request cap, and handler errors close predictably. Prove no body or pipelined bytes are misframed.
+
+- [ ] **FANG-021: Decode bounded chunked request bodies** — Planned
+  - **Objective:** Support valid HTTP/1.1 chunked bodies without request-smuggling ambiguity.
+  - **Scope:** Incremental bounded chunk-size/data/CRLF parsing; reject overflow, invalid extensions/trailers unless separately supported, conflicting Content-Length, and malformed terminal chunks.
+  - **Dependencies:** FANG-012, FANG-020.
+  - **Acceptance:** Hosted conformance/regression tests cover chunk boundaries, extensions, trailers policy, total decoded limit, premature EOF, timeouts, CL/TE ambiguity, and exact next-message boundary.
+
+- [ ] **FANG-022: Add security and operations middleware** — Planned
+  - **Objective:** Provide composable opt-in controls for common deployments.
+  - **Scope:** Request IDs, structured logging boundary, security response headers, CORS, rate limiting, request-size/timeout policy, and explicit trusted-proxy configuration. Authentication remains application-provided unless a concrete safe primitive is justified.
+  - **Dependencies:** FANG-013, FANG-018, FANG-019.
+  - **Acceptance:** Each included policy has default/allow/deny/boundary tests and an executable consumer example; proxy metadata is ignored unless explicitly trusted.
+
+- [ ] **FANG-023: Add bounded streaming responses and SSE** — Planned
+  - **Objective:** Deliver incremental response data with explicit backpressure and disconnect behavior.
+  - **Scope:** Streaming writer contract, flush semantics, disconnect/error handling, bounded buffering, and SSE framing; keep compression separate.
+  - **Dependencies:** FANG-019, FANG-020.
+  - **Acceptance:** Hosted loopback tests verify partial delivery, exact framing, slow client, disconnect, memory bounds, and shutdown interaction; one independent consumer example runs.
+
+### Phase 9: Files and protocol integrations
+
+- [ ] **FANG-024: Serve static files and templates safely** — Planned
+  - **Objective:** Support common content delivery without path traversal or unsafe rendering.
+  - **Scope:** Rooted static files, downloads, MIME/conditional response behavior as supported, and template integration only with contextual escaping and pinned source.
+  - **Dependencies:** FANG-013, FANG-016.
+  - **Acceptance:** Hosted tests cover traversal/encoded paths, symlink and root policy, missing files, response limits, and HTML escaping. Do not expose arbitrary filesystem paths.
+
+- [ ] **FANG-025: Support bounded form and multipart uploads** — Planned
+  - **Objective:** Handle URL-encoded and multipart input without unbounded buffering.
+  - **Scope:** Form helpers, field/file count and size caps, streaming to explicitly rooted destinations, cleanup on parse/write failure.
+  - **Dependencies:** FANG-012, FANG-013, FANG-016.
+  - **Acceptance:** Consumer tests cover valid and malformed boundaries, oversized fields/files, duplicate fields, traversal filenames, interrupted writes, and cleanup.
+
+- [ ] **FANG-026: Evaluate TLS, HTTP/2, and WebSocket integrations** — Planned
+  - **Objective:** Determine whether secure and upgraded transports can be supported without unsupported guarantees.
+  - **Scope:** Inspect maintained implementations against pinned Rattle/ABI, ownership, platform, dependency and proof constraints. Do not write cryptography or use unverified FFI as a security claim.
+  - **Dependencies:** FANG-016, FANG-019.
+  - **Acceptance:** Either an independently reviewed, hosted interoperability prototype meets documented security/proof criteria, or the exact upstream limitation and reason to defer each protocol are recorded. HTTP/2 and WebSockets are not claimed without successful end-to-end checks.
+
+- [ ] **FANG-027: Establish reproducible performance and robustness baselines** — Planned
+  - **Objective:** Measure real framework costs and automate useful boundary exploration.
+  - **Scope:** Hosted benchmarks for route lookup, request parse, middleware, loopback latency/throughput and memory where measurable; investigate deterministic property/fuzz tooling available at the pinned revision.
+  - **Dependencies:** FANG-014, FANG-019, FANG-020.
+  - **Acceptance:** Record runner/toolchain pins, workload, repeated measurements and variance; add fuzz/property tests only when a supported harness is demonstrated. Do not publish unsupported comparisons or set thresholds before runner stability is measured.
+
 ## MVP non-goals
 
 - Production readiness or support guarantees for Fang or Rattle.
