@@ -12,7 +12,6 @@ const MAX_TIMEOUT_SECONDS: u64 = 86400;
 const MAX_REQUESTS: usize = 100;
 const POLL_MILLIS: u64 = 10;
 const POLLIN: u8 = 1;
-const POLLNVAL: u8 = 32;
 const EBADF: i32 = 9;
 const INTERRUPTED: isize = -4;
 const ENONET: i32 = 64;
@@ -211,15 +210,14 @@ fn poll_listener(fd: i32) -> io::Result<bool> {
     let [a, b, c, d] = fd.to_le_bytes();
     let mut entry = [a, b, c, d, POLLIN, 0, 0, 0];
     let answer = linux::poll(&mut entry, 1, POLL_MILLIS as u32);
-    poll_hint(answer, entry[6])
+    poll_hint(answer)
 }
 
-fn poll_hint(answer: isize, revents_low: u8) -> io::Result<bool> {
+fn poll_hint(answer: isize) -> io::Result<bool> {
     match answer {
         0 => Ok(false),
         INTERRUPTED => Ok(true),
-        1 if revents_low & POLLNVAL != 0 => Err(io::Error::from_raw_os_error(EBADF)),
-        1 => Ok(true),
+        _ if answer > 0 => Ok(true),
         _ if answer >= -4095 && answer < 0 => Err(io::Error::from_raw_os_error(-(answer as i32))),
         _ => Err(io::ErrorKind::InvalidData.into()),
     }
@@ -323,13 +321,14 @@ fn retry_accept(error: &io::Error) -> bool {
 
 #[test]
 fn poll_answers_are_hints_or_errors() {
-    assert!(!poll_hint(0, 0).unwrap());
-    for events in [0, POLLIN, 8, 16] { assert!(poll_hint(1, events).unwrap()); }
-    assert!(poll_hint(INTERRUPTED, 0).unwrap());
-    assert_eq!(poll_hint(1, POLLNVAL | POLLIN).unwrap_err().raw_os_error(), Some(EBADF));
+    assert!(!poll_hint(0).unwrap());
+    assert!(poll_hint(1).unwrap());
+    assert!(poll_hint(2).unwrap());
+    assert!(poll_hint(INTERRUPTED).unwrap());
     assert_eq!(poll_listener(-1).unwrap_err().raw_os_error(), Some(EBADF));
-    assert_eq!(poll_hint(-12, 0).unwrap_err().raw_os_error(), Some(12));
-    assert!(poll_hint(2, 0).is_err());
+    assert_eq!(poll_hint(-12).unwrap_err().raw_os_error(), Some(12));
+    assert_eq!(poll_hint(-4095).unwrap_err().raw_os_error(), Some(4095));
+    assert_eq!(poll_hint(-4096).unwrap_err().kind(), io::ErrorKind::InvalidData);
 }
 
 #[test]
@@ -356,12 +355,12 @@ fn idle_admission_rechecks_accept_and_stop() {
             assert!(pool.queue.try_lock().is_ok());
             polls += 1;
             match polls {
-                1 => poll_hint(0, 0), // Timeout, accept again.
-                2 => poll_hint(1, POLLIN), // Spurious: accept, back off, accept.
-                3 if fatal => poll_hint(-12, 0),
+                1 => poll_hint(0), // Timeout, accept again.
+                2 => poll_hint(1), // Spurious: accept, back off, accept.
+                3 if fatal => poll_hint(-12),
                 3 => {
                     stop.store(true, Ordering::Release);
-                    poll_hint(INTERRUPTED, 0)
+                    poll_hint(INTERRUPTED)
                 }
                 _ => panic!("unexpected poll"),
             }
