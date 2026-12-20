@@ -213,6 +213,14 @@ fn concurrent_app() -> io::Result<()> {
     let mut invalid = limits();
     invalid.drain_timeout = Duration::from_secs(86401);
     assert_eq!(App::new().run_concurrent_on("127.0.0.1:0", &stop, invalid).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    let mut minimum = limits();
+    minimum.workers = 1;
+    App::new().run_concurrent_on("127.0.0.1:0", &stop, minimum)?;
+    let mut maximum = limits();
+    maximum.workers = 64;
+    maximum.queue_capacity = 1024;
+    maximum.drain_timeout = Duration::from_secs(86400);
+    App::new().run_concurrent_on("127.0.0.1:0", &stop, maximum)?;
     assert!(App::new().run_concurrent_on("127.0.0.1:not-a-port", &stop, limits()).is_err());
     let occupied = TcpListener::bind("127.0.0.1:0")?;
     assert_eq!(App::new().run_concurrent_on(occupied.local_addr()?, &stop, limits()).unwrap_err().kind(), io::ErrorKind::AddrInUse);
