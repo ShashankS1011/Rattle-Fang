@@ -8,7 +8,7 @@ Fang is an experimental framework under development. Its [HTTP exchange](../src/
 - The [getting-started guide](GETTING_STARTED.md) covers the verified downstream health endpoint example. The example and API do not imply production suitability or API stability.
 - There is no installable Fang package.
 - FANG-010 implementation is in progress; publication is blocked because effective tag protection is not verified. The [source release workflow](../.github/workflows/release.yml) targets `v0.1.0`; its [hosted reproduction procedure](../CONTRIBUTING.md#reproduce-the-source-release) distinguishes PR checks from verification of the published assets. No release tag has been pushed.
-- Fang has a candidate serial standalone server implementation whose lifecycle checks await hosted verification. It is not production-ready or recommended for deployment.
+- Fang has a verified serial standalone server with cooperative stop, configured body limits, and I/O timeouts. It is not production-ready or recommended for deployment.
 
 Upstream [Rattle](https://github.com/anthropics/rattle) is a research preview and warns against using it for production use cases.
 
@@ -96,7 +96,7 @@ The [project plan](../PLAN.md) defines the sequence:
 - Complete: request metadata and safe response helpers (FANG-013); exact-head hosted checks passed.
 - Complete: FANG-014's [compiled router](DESIGN.md#compiled-pattern-routing-implemented-hosted-verification-passed); exact-head hosted checks passed, including root `//:protocol_test` and downstream `//:group_example_test`.
 - Complete: [bounded JSON validation and string helpers](DESIGN.md#bounded-json-implemented-hosted-verification-passed) (FANG-015); exact-head hosted checks passed.
-- In progress: [serial standalone server](DESIGN.md#serial-standalone-server-implementation-pending-hosted-verification) with cooperative stop, configured limits, and timeouts (FANG-016); hosted verification pending.
+- Complete: [serial standalone server](DESIGN.md#serial-standalone-server-implemented-hosted-verification-passed) with cooperative stop, configured limits, and timeouts (FANG-016); exact-head hosted checks passed, including downstream lifecycle and extracted-archive reproduction.
 - Planned: bounded concurrent lifecycle (FANG-019).
 - Planned: scoped state/middleware and explicit security policies (FANG-017–018, FANG-022).
 - Planned: persistent HTTP/1, chunked bodies, streaming/SSE, files/uploads, transport evaluation, and performance baselines (FANG-020–027).

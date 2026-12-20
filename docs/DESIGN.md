@@ -64,7 +64,7 @@ A path miss returns the fixed 404. A matching path without the requested method 
 
 The [nested group consumer example](../tests/consumer/group_example.rt) checks captures, short circuits and exact HTTP/1.0 and HTTP/1.1 wire responses on loopback. Its hosted Bazel target is `//:group_example_test` in `tests/consumer`.
 
-### Serial standalone server (implementation pending hosted verification)
+### Serial standalone server (implemented; hosted verification passed)
 
 `Server::bind(address, config)` validates the settings, binds one owned TCP listener, and returns startup/listener errors directly. Use an explicit address such as `127.0.0.1:0`; `local_addr()` reports the assigned port. The listener is nonblocking so `run(routes, middleware, stop)` or `run_with_router(router, stop)` can observe a one-way `AtomicBool` stop flag while idle. The serial loop polls at approximately 10 ms, subject to scheduler delays. It creates no worker threads and serves one close-after-one request per accepted connection.
 
@@ -72,7 +72,7 @@ The [nested group consumer example](../tests/consumer/group_example.rt) checks c
 
 On an accepted connection, idle timeout bounds one receive inactivity interval, while the read timeout is one monotonic total from accept through complete request head and body. Each blocking receive uses the smaller remaining total budget and idle interval; receiving progress does not restart the total. The write timeout is a separate monotonic total beginning after application response preparation. Neither timeout interrupts middleware or handler execution. A timed-out connection closes; a write timeout may leave a partial response.
 
-Stop is cooperative. A stop racing with admission may permit one exchange, and an active synchronous callback must return before `run` can stop. No handler interruption, hard shutdown deadline, or queued-connection drain is promised. A polling interval and operating-system scheduling mean idle stop has no strict real-time bound. This API remains pending hosted verification.
+Stop is cooperative. A stop racing with admission may permit one exchange, and an active synchronous callback must return before `run` can stop. No handler interruption, hard shutdown deadline, or queued-connection drain is promised. A polling interval and operating-system scheduling mean idle stop has no strict real-time bound. The proof-enabled downstream [`//:standalone_server_test`](../tests/consumer/BUILD.bazel) and extracted-archive reproduction target verify this behavior on the pinned Linux runner. The tests do not claim kernel write-backpressure coverage.
 
 ### Response metadata
 
