@@ -50,6 +50,13 @@ struct Input {
 }
 
 impl Input {
+    fn ready<F: Fn() -> bool>(&mut self, stream: &mut TcpStream, start: Instant, config: &ServerConfig,
+        may_read: &F) -> Option<()> {
+        if self.next < self.end { return Some(()); }
+        if !may_read() { return None; }
+        self.fill(stream, remaining(start, config.read_timeout, config.idle_timeout)?)
+    }
+
     fn fill(&mut self, stream: &mut TcpStream, timeout: Duration) -> Option<()> {
         stream.set_read_timeout(Some(timeout)).ok()?;
         self.next = 0;
@@ -63,16 +70,16 @@ fn read_request<F: Fn() -> bool>(stream: &mut TcpStream, input: &mut Input, star
     config: &ServerConfig, may_read: F) -> Option<Progress> {
     let mut head = Head::new(routed, config.request_body_limit);
     loop {
-        if input.next == input.end {
-            if !may_read() { return None; }
-            input.fill(stream, remaining(start, config.read_timeout, config.idle_timeout)?)?;
-        }
+        input.ready(stream, start, config, &may_read)?;
         while input.next < input.end {
             let byte = input.bytes[input.next];
             input.next += 1;
             match head.push(byte) {
                 Progress::More => (),
                 Progress::Complete(version, mut request) => {
+                    if head.chunked() {
+                        return read_chunks(stream, input, start, config, &may_read, version, request);
+                    }
                     let mut offset = 0;
                     while input.next < input.end && offset < request.body.len() {
                         request.body[offset] = input.bytes[input.next];
@@ -89,6 +96,24 @@ fn read_request<F: Fn() -> bool>(stream: &mut TcpStream, input: &mut Input, star
                     return Some(Progress::Complete(version, request));
                 }
                 decision => return Some(decision),
+            }
+        }
+    }
+}
+
+fn read_chunks<F: Fn() -> bool>(stream: &mut TcpStream, input: &mut Input, start: Instant, config: &ServerConfig,
+    may_read: &F, version: protocol::Version, mut request: Request) -> Option<Progress> {
+    let mut chunks = protocol::Chunks::new();
+    loop {
+        input.ready(stream, start, config, may_read)?;
+        while input.next < input.end {
+            let byte = input.bytes[input.next];
+            input.next += 1;
+            match chunks.push(byte, &mut request.body, config.request_body_limit) {
+                Ok(false) => (),
+                Ok(true) => return Some(Progress::Complete(version, request)),
+                Err(protocol::ChunkError::Malformed) => return Some(Progress::Reject(request.method() == b"HEAD")),
+                Err(protocol::ChunkError::TooLarge) => return Some(Progress::TooLarge(request.method() == b"HEAD")),
             }
         }
     }
@@ -160,6 +185,7 @@ fn exchange_message<F: Fn() -> bool>(stream: &mut TcpStream, input: &mut Input, 
         },
         Progress::Reject(is_head) => protocol::bad_request(is_head),
         Progress::TooLarge(is_head) => protocol::too_large(is_head),
+        Progress::Unsupported(is_head) => protocol::unsupported(is_head),
         Progress::More => return None,
     }?;
     let write_start = Instant::try_now().ok()?;
@@ -228,6 +254,15 @@ fn complete_but_late_write_is_terminal_not_incomplete() {
 fn complete_request_leaves_only_the_next_message_in_the_connection_buffer() {
     let first = b"POST /one HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n\r\n\r\n";
     let second = b"GET /two HTTP/1.0\r\n\r\n";
+    check_pipeline_splits(first, b"\r\n\r\n", second, b"");
+    check_pipeline_splits(b"POST /one HTTP/1.1\r\nHost:x\r\nTransfer-Encoding: cHuNkEd\r\n\r\n2;tag=\"\\\"\"\r\n\x00\xff\r\n1\r\n\r\r\n0\r\n\r\n",
+        b"\x00\xff\r", b"POST /two HTTP/1.0\r\nContent-Length:1\r\n\r\nx", b"x");
+    check_pipeline_splits(first, b"\r\n\r\n",
+        b"POST /two HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n", b"x");
+}
+
+#[cfg(test)]
+fn check_pipeline_splits(first: &[u8], first_body: &[u8], second: &[u8], second_body: &[u8]) {
     let mut pipeline = first.to_vec();
     pipeline.extend_from_slice(second);
     // Exercise every initial read boundary deterministically; TCP may coalesce
@@ -246,11 +281,11 @@ fn complete_request_leaves_only_the_next_message_in_the_connection_buffer() {
         let Some(Progress::Complete(_, one)) = read_request(&mut stream, &mut input, start, true, &config, || true)
             else { panic!("missing first request") };
         assert_eq!(one.target(), b"/one");
-        assert_eq!(one.body(), b"\r\n\r\n");
+        assert_eq!(one.body(), first_body);
         let Some(Progress::Complete(_, two)) = read_request(&mut stream, &mut input, start, true, &config, || true)
             else { panic!("missing second request") };
         assert_eq!(two.target(), b"/two");
-        assert!(two.body().is_empty());
+        assert_eq!(two.body(), second_body);
         assert!(read_request(&mut stream, &mut input, start, true, &config, || true).is_none());
     }
 }
@@ -440,6 +475,13 @@ fn closed_admission_before_followup_head_refill_leaves_head_suffix_unread() {
 #[test]
 fn closed_admission_before_followup_body_read_leaves_body_suffix_unread() {
     check_cancelled_refill(b"POST /never HTTP/1.1\r\nHost:x\r\nContent-Length: 2\r\n\r\nx", b"y");
+    check_cancelled_refill(b"POST /never HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n\r\n2\r\nx", b"y\r\n0\r\n\r\n");
+}
+
+#[test]
+fn closed_admission_before_chunked_dispatch_leaves_next_request_unread() {
+    check_cancelled_refill(b"POST /never HTTP/1.1\r\nHost:x\r\nTransfer-Encoding:chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n",
+        b"GET /next HTTP/1.0\r\n\r\n");
 }
 
 #[cfg(test)]
@@ -505,7 +547,8 @@ pub fn serve_one(listener: &TcpListener) -> io::Result<()> {
 /// Accept one connection and dispatch its complete request to the first matching route.
 ///
 /// The ordered route slice is borrowed for this call. Handlers run synchronously after
-/// the head passes validation and the declared body (at most 64 KiB) arrives.
+/// the head passes validation and the fixed-length or chunked body (at most
+/// 64 KiB of payload) arrives.
 /// An empty table or miss returns a fixed 404. Lookup is linear in the route count. The I/O
 /// deadlines do not bound handler execution. `HEAD` responses omit both their payload
 /// and `Content-Length`; `CONNECT` is rejected.
