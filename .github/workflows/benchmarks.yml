@@ -152,7 +152,10 @@ jobs:
           bazel --batch test --override_module="rattle=$RATTLE_WORKSPACE" \
             --sandbox_default_allow_network=false --test_output=errors //:protocol_test //tests:exchange_loopback_test \
             > "$RUNNER_TEMP/benchmark-output/accept-protocol-checks.log" 2>&1
-          cd tests/consumer
+          # Keep the instrumented accept probe out of consumer tests: trace
+          # records use stdout, and these tests intentionally enforce empty
+          # stdout for applications that do not print.
+          cd "$GITHUB_WORKSPACE/tests/consumer"
           bazel --batch test --override_module="rattle=$RATTLE_WORKSPACE" \
             --sandbox_default_allow_network=false --test_output=errors //:standalone_server_test //:app_loopback_test \
             > "$RUNNER_TEMP/benchmark-output/accept-consumer-checks.log" 2>&1
