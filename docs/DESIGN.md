@@ -167,6 +167,16 @@ There is no asynchronous queue or compression. Writes block on the socket; `flus
 
 Each call scans the document again in linear time with a fixed delimiter stack and no heap allocation. It does not copy or revalidate the returned slice. Handlers choose which fields to require, how to check their types and values, and what to return on failure. There is no typed object codec or schema binding.
 
+### REST consumer example
+
+The [label example](../tests/consumer/rest_example.rt) accepts `POST /api/labels/main` with a JSON string containing one to eight lowercase ASCII letters. The request body, including quotes and escapes, must fit in ten bytes. The handler replaces the shared label under a mutex and returns the previous label as a validated JSON string. Global and group middleware pass the label policy through request-local values. This uses string helpers, not object-field binding or typed serialization; neither is implemented.
+
+Run the loopback example from `tests/consumer` on the pinned hosted Linux toolchain:
+
+```sh
+bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors //:rest_example_test
+```
+
 ### Bounded HTML text escaping (implemented; hosted verification passed)
 
 `escape_html_text(bytes)` validates UTF-8 and returns owned bytes for ordinary HTML text. It escapes exactly `&` as `&amp;`, `<` as `&lt;`, `>` as `&gt;`, `"` as `&quot;`, and `'` as `&#x27;`. Other bytes, including non-ASCII UTF-8, are copied unchanged, and existing entity spellings such as `&amp;` are escaped literally.
