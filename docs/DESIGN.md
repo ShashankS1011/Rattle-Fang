@@ -143,13 +143,13 @@ Fixed parser rejections, route misses and dispatch failures carry no application
 
 `JsonError` carries no input. `MediaType` means the request field check failed; `Invalid` means malformed JSON or UTF-8; `TooLarge` and `TooDeep` report the byte and container limits; `NotString` and `NoContent` report the string-root and response-status restrictions. A handler can explicitly return `Status::BadRequest` for rejected input or map an error to a static `RequestError` for Fang's fixed 500. These helpers do not send responses themselves. The transport still rejects oversized declared bodies before dispatch with 413.
 
-### Bounded HTML text escaping (implemented; hosted verification pending)
+### Bounded HTML text escaping (implemented; hosted verification passed)
 
 `escape_html_text(bytes)` validates UTF-8 and returns owned bytes for ordinary HTML text. It escapes exactly `&` as `&amp;`, `<` as `&lt;`, `>` as `&gt;`, `"` as `&quot;`, and `'` as `&#x27;`. Other bytes, including non-ASCII UTF-8, are copied unchanged, and existing entity spellings such as `&amp;` are escaped literally.
 
 The input may be at most 65,536 bytes, and the escaped output is capped at 65,536 bytes. Length is checked before copying each byte or entity; invalid UTF-8 or overflow returns `ApplicationError::BadRequest` without partial output. The helper does not promise recovery from allocation failure.
 
-This helper is not safe for element attributes, URLs, scripts, styles, comments, raw-text elements, or use as a full template engine. It does not produce an HTTP response or a complete HTML document, and it has not passed hosted verification yet.
+This helper is not safe for element attributes, URLs, scripts, styles, comments, raw-text elements, or use as a full template engine. It does not produce an HTTP response or a complete HTML document.
 
 ### Middleware and error handling (Implemented; API not stable)
 
