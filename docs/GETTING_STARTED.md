@@ -43,9 +43,11 @@ Malformed input, a non-string root, the wrong media type, and an invalid label a
 
 Call `App::enable_nosniff()` before compiling the application to append `X-Content-Type-Options: nosniff` to normal and early responses from matched routes. It is off by default and does not change parser rejections, path misses, or method mismatches. If a matched response already sets the field or leaves insufficient response-metadata capacity, Fang discards that response and sends its fixed redacted `500 Internal Server Error`; the callback-error policy does not run. The [proof-enabled consumer example](../tests/consumer/nosniff_example.rt) checks the exact wire responses.
 
+To control what browsers send in `Referer`, call `App::enable_referrer_policy(ReferrerPolicy::StrictOriginWhenCrossOrigin)` or another `ReferrerPolicy` value. The field follows the same rules as `nosniff`, including the 500 when a matched response already sets it.
+
 ## Generate a response request ID
 
-Call `App::enable_request_id()` before compiling the application. Normal and early matched-route responses then carry `X-Request-ID: 1`, `X-Request-ID: 2`, and so on from that router. Fang does not echo the client's ID or pass the generated ID to callbacks. Leave one metadata line and enough bytes for the complete field after post-handlers and any `nosniff` field; do not set `X-Request-ID` yourself when the policy is enabled. See the [consumer example](../tests/consumer/request_id_example.rt) and [policy scope and counter limits](DESIGN.md#application-setup).
+Call `App::enable_request_id()` before compiling the application. Normal and early matched-route responses then carry `X-Request-ID: 1`, `X-Request-ID: 2`, and so on from that router. Fang does not echo the client's ID or pass the generated ID to callbacks. Leave one metadata line and enough bytes for the complete field after post-handlers and any `nosniff` and `Referrer-Policy` fields; do not set `X-Request-ID` yourself when the policy is enabled. See the [consumer example](../tests/consumer/request_id_example.rt) and [policy scope and counter limits](DESIGN.md#application-setup).
 
 ## Allow cross-origin requests
 
