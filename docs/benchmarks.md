@@ -52,6 +52,18 @@ A second manual extended run on current `master`, [run 50647136389, attempt 1](h
 
 JSON object serialization and request binding remain excluded because Fang and Gin do not provide equivalent benchmark operations here. The JSON endpoint measures delivery of pre-encoded bytes, not a serializer comparison.
 
+## Latency matrix
+
+Select `matrix=latency` to judge a scheduling change. It runs both payloads and connection modes at 16, 64, 256 and 1,024 clients with 65,536 requests per sample, 16 times the routine volume. `revisions` lists other Fang commits by full hash, separated by spaces. One job builds the dispatched commit and every listed commit with the same proof-enabled target, then runs all of them and Gin on the same runner:
+
+```sh
+gh workflow run benchmarks.yml --repo hvckfy/Rattle-Fang --ref <branch> -f matrix=latency -f revisions="<reference-commit>"
+```
+
+Each of the six repetitions visits all 16 cells, runs the servers of a cell back to back, and rotates their order. Every percent change compares a server with the reference in the same repetition; the reference is the first listed commit, or Gin without one. The range of six independent paired changes contains their median with probability `1 - 2 × 0.5^6`, about 97%. A failed sample does not stop the matrix, and the job still fails.
+
+`fang-benchmarks-<attempt>` contains `latency-results.json` with throughput, P50, P95, P99, server and client CPU time, server context switches, peak RSS, errors, and the requests that took at least 100 ms or 1 s. The clients wait for each response before they send the next request, so mean latency stays close to the client count divided by throughput: a server that serves waiting connections evenly has a higher P50 and a lower P99 than one that favors a few connections.
+
 ## Workload
 
 - Both [Fang](../benchmarks/fang_server.rt) and [Gin](../benchmarks/gin/main.go) register the two endpoints below with no middleware or access logging. Each request is bodyless HTTP/1.1 and expects `200`, without compression or TLS.

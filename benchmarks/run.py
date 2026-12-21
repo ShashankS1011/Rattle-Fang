@@ -21,6 +21,9 @@ REQUESTS = 4096
 REPETITIONS = 2
 ROUTINE_CLIENTS = (1, 16)
 EXTENDED_CLIENTS = (64, 256, 1024)
+LATENCY_REQUESTS = 65536
+LATENCY_REPETITIONS = 6
+LATENCY_CLIENTS = (16, 64, 256, 1024)
 WORKLOADS = ("plaintext", "json")
 SERVER_TIMEOUT = 10
 CLIENT_TIMEOUT = 120
@@ -56,6 +59,23 @@ def cpu_percent(before, after):
     if ticks <= 0:
         return unavailable("server CPU delta is below the procfs clock-tick resolution")
     return observed(100 * ticks / os.sysconf("SC_CLK_TCK") / (after[1] - before[1]))
+
+
+def context_switches(pid, proc=Path("/proc")):
+    """Count the voluntary and involuntary context switches of all threads of a server."""
+    counts = []
+    try:
+        for status in (proc / str(pid) / "task").glob("*/status"):
+            counts += [int(line.split()[1]) for line in status.read_text().splitlines()
+                       if line.startswith(("voluntary_ctxt_switches:", "nonvoluntary_ctxt_switches:"))]
+    except (OSError, ValueError, IndexError) as error:
+        return unavailable(f"server context switches were not readable: {error}")
+    return observed(sum(counts)) if counts else unavailable("server threads were not readable")
+
+
+def children_cpu_seconds():
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
 
 
 def peak_rss(pid):
@@ -264,6 +284,7 @@ def request_phase(client, port, workload, clients, per_client, batch, logs, phas
             command.append("-trace")
         command.extend(["-stagger", f"{diagnostic['stagger_ms']}ms"])
         tcp_before = tcp_snapshot()
+        switches_before, client_cpu_before = context_switches(pid), children_cpu_seconds()
     with stdout.open("w") as out, (logs / f"{phase}.stderr.log").open("w") as err:
         before = cpu_snapshot(pid) if pid is not None else None
         if windows is not None:
@@ -283,6 +304,7 @@ def request_phase(client, port, workload, clients, per_client, batch, logs, phas
             if listener is not None:
                 listener["tcp_after"] = tcp_snapshot()
     if diagnostic:
+        switches_after, client_cpu_after = context_switches(pid), children_cpu_seconds()
         tcp_after = listener["tcp_after"] if listener is not None else tcp_snapshot()
     raw = json.loads(stdout.read_text())
     times = sorted(raw["latency_ns"])
@@ -320,6 +342,9 @@ def request_phase(client, port, workload, clients, per_client, batch, logs, phas
                 "delta_ticks": after[0] - before[0] if before and after else None,
                 "ticks_per_second": os.sysconf("SC_CLK_TCK"),
             },
+            server_context_switches={"before": switches_before, "after": switches_after},
+            client_cpu={"scope": "client process and any ss observers",
+                        "seconds": client_cpu_after - client_cpu_before},
             tcp={"scope": "runner network namespace, not per listener", "before": tcp_before, "after": tcp_after},
         )
         if "pair" in diagnostic:
@@ -442,6 +467,8 @@ def summary(report):
         return (f"## Current-poll accept diagnostic: {report['status']}\n\n"
                 f"{len(report['samples'])} fresh processes. See `accept-results.json` for paired workload "
                 "outcomes, recorder coverage and instrumentation overhead. No optimization is tested.\n")
+    if report["matrix"] == "latency":
+        return latency_summary(report)
 
     lines = [
         "## Fang vs. Gin loopback benchmark",
@@ -776,6 +803,120 @@ def backlog_cases():
                     requests=requests, stagger_ms=stagger, trace=True, sampling=True)
 
 
+def latency_cases(arms):
+    """Visit every cell in each repetition and rotate its arms, so runner drift reaches all of them."""
+    for repetition in range(1, LATENCY_REPETITIONS + 1):
+        first = (repetition - 1) % len(arms)
+        for workload in WORKLOADS:
+            for mode in ("keep-alive", "new-tcp"):
+                for clients in LATENCY_CLIENTS:
+                    for arm in arms[first:] + arms[:first]:
+                        yield arm, workload, clients, mode, repetition, dict(
+                            variant="latency", requests=LATENCY_REQUESTS, stagger_ms=0, trace=False)
+
+
+def latency_metrics(row):
+    measurement = row["measurement"]
+    requests = measurement["successes"]
+    ticks = measurement["server_cpu_window"]["delta_ticks"]
+    before, after = (measurement["server_context_switches"][side]["value"] for side in ("before", "after"))
+    rss = row["server_peak_rss_bytes"]["value"]
+    return dict(
+        requests_per_second=measurement["requests_per_second"],
+        **{f"{name}_ms": measurement["latency_ms"][name] for name in ("p50", "p95", "p99")},
+        server_cpu_us_per_request=(
+            None if ticks is None
+            else 1e6 * ticks / measurement["server_cpu_window"]["ticks_per_second"] / requests),
+        client_cpu_us_per_request=1e6 * measurement["client_cpu"]["seconds"] / requests,
+        server_switches_per_request=None if before is None or after is None else (after - before) / requests,
+        server_peak_rss_mib=None if rss is None else rss / 2**20,
+    )
+
+
+def percent_change(value, base):
+    return None if value is None or not base else 100 * (value / base - 1)
+
+
+def spread(values):
+    if not values or None in values:
+        return None
+    return dict(median=statistics.median(values), minimum=min(values), maximum=max(values))
+
+
+def latency_comparisons(samples, reference):
+    """Summarize every arm of every cell and pair it with the reference run of the same repetition."""
+    cells = {}
+    for row in samples:
+        cell = cells.setdefault((row["workload"], row["mode"], row["clients"]), {})
+        cell.setdefault(row["framework"], []).append(row)
+    result = []
+    for (workload, mode, clients), arms in cells.items():
+        metrics = {arm: {row["repetition"]: latency_metrics(row) for row in rows if row["status"] == "passed"}
+                   for arm, rows in arms.items()}
+        base = metrics.get(reference, {})
+        for arm, rows in arms.items():
+            runs = metrics[arm]
+            names = next(iter(runs.values()), {})
+            measured = [row["measurement"] for row in rows if row["measurement"]]
+            result.append(dict(
+                workload=workload, mode=mode, clients=clients, framework=arm, samples=len(rows), passed=len(runs),
+                errors=sum(m["errors"] + m["unattempted"] for m in measured),
+                requests_ge_100ms=sum(m["requests_ge_100ms"] for m in measured),
+                requests_ge_1s=sum(m["requests_ge_1s"] for m in measured),
+                values={name: spread([run[name] for run in runs.values()]) for name in names},
+                change_percent=None if arm == reference else {
+                    name: spread([percent_change(run[name], base[repetition][name])
+                                  for repetition, run in runs.items() if repetition in base])
+                    for name in names},
+            ))
+    return result
+
+
+def latency_summary(report):
+    def median(value, digits):
+        return "n/a" if value is None else f"{value['median']:,.{digits}f}"
+
+    def ranged(value, form):
+        return "n/a" if value is None else "{} ({} to {})".format(
+            *(format(value[name], form) for name in ("median", "minimum", "maximum")))
+
+    def label(arm):
+        return arm if arm in ("fang", "gin") else f"`{arm[:9]}`"
+
+    lines = [
+        f"## Latency comparison: {report['status']}", "",
+        f"Fang `{report['metadata']['fang_commit']}` · {report['metadata']['cpu_model']} · "
+        f"{len(report['samples'])} samples of {LATENCY_REQUESTS:,} requests", "",
+        "Medians over the repetitions of each cell, with the range in parentheses. Counts and errors are totals.", "",
+        "| Payload | Mode | Clients | Server | Passed | Req/s | P50 ms | P95 ms | P99 ms | ≥100 ms | ≥1 s | Errors "
+        "| Server CPU µs/req | Switches/req | Peak MiB |",
+        "| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for cell in report["comparisons"]:
+        values = cell["values"].get
+        lines.append("| " + " | ".join(map(str, (
+            cell["workload"], cell["mode"], cell["clients"], label(cell["framework"]),
+            f"{cell['passed']}/{cell['samples']}", median(values("requests_per_second"), 0),
+            median(values("p50_ms"), 3), median(values("p95_ms"), 2), ranged(values("p99_ms"), ".2f"),
+            cell["requests_ge_100ms"], cell["requests_ge_1s"], cell["errors"],
+            median(values("server_cpu_us_per_request"), 1), median(values("server_switches_per_request"), 2),
+            median(values("server_peak_rss_mib"), 1)))) + " |")
+    lines += [
+        "", f"### Percent change relative to {label(report['reference'])}", "",
+        "Medians of the changes within each repetition, with the range in parentheses.", "",
+        "| Payload | Mode | Clients | Server | Req/s | P50 | P95 | P99 | Server CPU/req |",
+        "| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for cell in report["comparisons"]:
+        if cell["change_percent"] is not None:
+            lines.append("| " + " | ".join(map(str, (
+                cell["workload"], cell["mode"], cell["clients"], label(cell["framework"]),
+                *(ranged(cell["change_percent"].get(name), "+.1f") for name in (
+                    "requests_per_second", "p50_ms", "p95_ms", "p99_ms", "server_cpu_us_per_request"))))) + " |")
+    lines += ["", "See `latency-results.json` and the per-sample logs for raw latency and unavailable metrics."]
+    return "\n".join(lines) + "\n"
+
+
 def binary_identity(binaries):
     result = {}
     for name, path in binaries.items():
@@ -798,12 +939,14 @@ def run_matrix_cases(matrix, cases, report, publish, run_sample):
             failed = True
             publish()
             print(f"{row['logs']}: {row['reason']}", file=sys.stderr)
-            if matrix != "backlog":
+            if matrix not in ("backlog", "latency"):
                 return 1
             continue
         publish()
     if matrix == "diagnostic":
         report["trace_overhead_pairs"] = trace_overhead(report["samples"])
+    if matrix == "latency":
+        report["comparisons"] = latency_comparisons(report["samples"], report["reference"])
     if matrix == "accept":
         failed = not accept_samples_passed(report["samples"])
         if failed:
@@ -816,13 +959,17 @@ def run_matrix_cases(matrix, cases, report, publish, run_sample):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--matrix", choices=("routine", "extended", "diagnostic", "listener", "backlog", "accept"),
-                        required=True)
+    parser.add_argument("--matrix", choices=("routine", "extended", "diagnostic", "listener", "backlog", "accept",
+                                             "latency"), required=True)
+    parser.add_argument("--revision", action="append", default=[], metavar="COMMIT",
+                        help="another Fang executable in the bin directory; the first is the latency reference")
     parser.add_argument("--bin-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.revision and args.matrix != "latency":
+        parser.error("--revision requires the latency matrix")
     args.output.mkdir(parents=True, exist_ok=True)
-    names = ("stock", "probe", "gin", "client") if args.matrix == "accept" else ("fang", "gin", "client")
+    names = (("stock", "probe") if args.matrix == "accept" else ("fang", *args.revision)) + ("gin", "client")
     binaries = {name: args.bin_dir.resolve() / name for name in names}
     cpus = sorted(os.sched_getaffinity(0))
     env = dict(os.environ, GOMAXPROCS=str(len(cpus)))
@@ -834,9 +981,18 @@ def main():
 
     def publish():
         filename = (f"{args.matrix}-results.json"
-                    if args.matrix in ("listener", "diagnostic", "backlog", "accept") else "results.json")
+                    if args.matrix in ("listener", "diagnostic", "backlog", "accept", "latency") else "results.json")
         (args.output / filename).write_text(json.dumps(report, indent=2) + "\n")
         (args.output / "summary.md").write_text(summary(report))
+
+    if args.matrix == "latency":
+        report["reference"] = args.revision[0] if args.revision else "gin"
+        report["metadata"]["binaries"] = binary_identity(binaries)
+
+        def run_latency_sample(framework, workload, clients, mode, repetition, diagnostic):
+            return sample(framework, workload, clients, mode, repetition, binaries, args.output, env, diagnostic)
+
+        return run_matrix_cases(args.matrix, latency_cases(names[:-1]), report, publish, run_latency_sample)
 
     if args.matrix in ("diagnostic", "listener", "backlog", "accept"):
         if args.matrix != "diagnostic":
