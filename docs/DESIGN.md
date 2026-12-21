@@ -6,7 +6,7 @@ This document describes the implemented core exchange and planned capabilities, 
 
 ## API reference (unstable)
 
-Fang has no stable public API. This design document records the current, experimental behavior: [application setup](#application-setup), [routing and handlers](#routing-and-handlers-implemented-api-not-stable), [middleware and errors](#middleware-and-error-handling-implemented-api-not-stable), [response metadata](#response-metadata), [request bodies](#chunked-request-bodies), and [server behavior](#serial-standalone-server-implemented-hosted-verification-passed). These references describe only the behavior and limits documented below.
+Fang has no stable public API. This design document records the current, experimental behavior: [application setup](#application-setup), [routing and handlers](#routing-and-handlers-implemented-api-not-stable), [middleware and errors](#middleware-and-error-handling-implemented-api-not-stable), [response metadata](#response-metadata), [request bodies](#chunked-request-bodies), [server behavior](#serial-standalone-server-implemented-hosted-verification-passed), and [testing support](#testing-support-unstable-api). These references describe only the behavior and limits documented below.
 
 ## Purpose (Planned)
 
@@ -163,9 +163,13 @@ The compiled router can independently configure path-miss, method-miss, and call
 
 A policy may edit the stock response draft and accept it, or decline and preserve the stock response. Accepted drafts preserve the stock status and `Allow` and fit the configured response-body cap, including for `HEAD`. Invalid or oversized drafts become a fixed redacted 500 without another policy call. A matched response that exceeds the cap after post-handlers also becomes a fixed 500; post-added metadata is discarded and the error policy is not called. Defaults and fallbacks do not include request data or diagnostics. Application-authored policy content is the application's responsibility. Parser 400/413 responses, I/O failures, and panics bypass these policies. `Response::set_body` preserves existing headers, so applications must ensure metadata such as `Content-Type` still describes a replacement body.
 
-### Testing support (Planned)
+### Testing support (unstable API)
 
-Planned: help applications exercise handlers and routes in remote Linux CI. Determine what support is needed from implemented behavior before considering a public testing API.
+`fang::testing::exchange(&Router, &[u8]) -> Option<Vec<u8>>` runs one request without a socket. Compile an `App` with `into_router()` and pass raw HTTP/1 bytes to the helper, as in the [consumer test](../tests/consumer/in_process.rt). It uses the production HTTP/1 parser, compiled router with its error policies, and response serializer. Request and response **body** limits are 65,536 bytes each; the usual head and chunk-framing limits also apply.
+
+The result contains the full response bytes with `Connection: close`. Parser rejections return the same fixed wire errors as a one-shot server. If input ends before the parser decides, or serialization cannot produce a response, the result is `None`. Bytes after the first completed message are ignored. A panic or heap exhaustion aborts the process.
+
+Use socket tests for peer behavior, timing and deadlines, persistent connections, real segmentation and backpressure, concurrency, admission, and shutdown. The helper does not exercise those paths.
 
 ### Examples and guides (Verified)
 
