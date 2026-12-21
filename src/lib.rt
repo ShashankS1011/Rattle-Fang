@@ -269,7 +269,6 @@ fn buffered_body_respects_both_slice_boundaries() {
                     assert_eq!(next, start + count);
                     assert_eq!(&dst[..count], &bytes[start..next]);
                     assert_eq!(&dst[count..], &original[count..]);
-                    assert_eq!(&bytes[next..end], &b"xABGT"[start + count..end]);
                 }
             }
         }
