@@ -477,12 +477,9 @@ pub(super) enum ChunkError { Malformed, TooLarge }
 
 fn chunk_size(line: &[u8], left: usize) -> Result<usize, ChunkError> {
     let mut c = WireCursor { bytes: line, pos: 0 };
-    let mut size: usize = 0;
-    let mut excessive = false;
+    let mut size = Some(0);
     while let Some(digit) = hex(c.peek()) {
-        let digit = digit as usize;
-        if digit > left || size > (left - digit) / 16 { excessive = true; }
-        if !excessive { size = size * 16 + digit; }
+        if let Some(n) = size { size = crate::chunk_size::step(n, digit, left); }
         c.pos += 1;
     }
     if c.pos == 0 { return Err(ChunkError::Malformed); }
@@ -501,7 +498,7 @@ fn chunk_size(line: &[u8], left: usize) -> Result<usize, ChunkError> {
             c.pos = end;
         }
     }
-    if excessive { Err(ChunkError::TooLarge) } else { Ok(size) }
+    size.ok_or(ChunkError::TooLarge)
 }
 
 enum ChunkState { Size, Data(usize), DataCr, DataLf, FinalCr, FinalLf }
@@ -917,6 +914,9 @@ fn chunk_sizes_and_delimiters_are_strict() {
     for &wire in oversized {
         assert!(matches!(decode_chunks(wire, 2), Err(ChunkError::TooLarge)));
     }
+    assert!(matches!(decode_chunks(b"Ff;tag=ok\r\n", 2), Err(ChunkError::TooLarge)));
+    assert!(matches!(decode_chunks(b"Ffg\r\n", 2), Err(ChunkError::Malformed)));
+    assert!(matches!(decode_chunks(b"Ff;tag=\r\n", 2), Err(ChunkError::Malformed)));
     let mut full = b"10000\r\n".to_vec();
     let end = full.len() + BODY_LIMIT;
     full.resize(end, b'x');
