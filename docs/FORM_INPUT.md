@@ -8,7 +8,7 @@ The planned decoder operates on `Request::body()`, after the HTTP exchange has v
 
 - Accept exactly one `Content-Type` field whose media type is `application/x-www-form-urlencoded`, case-insensitively. A single `; charset=utf-8` parameter may be accepted. Missing, repeated, malformed, or unsupported content types return a fixed media-type error.
 - The encoded body is bounded by the request-body limit already enforced by the server. An HTTP body that exceeds that transport limit is rejected by the exchange (413); it does not reach the decoder.
-- Split the encoded body on `&`, ignore empty segments, and split each non-empty segment at its first `=`. Preserve pair order and duplicate keys. A segment without `=` has an empty value; `key=` also has an empty value. Empty keys are preserved.
+- Split the encoded body on `&`, ignore empty segments, and split each non-empty segment at its first `=`. Preserve pair order and duplicate keys. A segment without `=` has an empty value; `key=` also has an empty value. Reject an empty key, including a segment beginning with `=`.
 - Decode `+` as a space and valid `%HH` escapes as one byte in a single pass. Reject an incomplete or non-hex escape. Do not recursively decode bytes produced by an escape. Return byte strings so UTF-8 validation remains an explicit application choice.
 - Limit the number of decoded pairs to 32, matching the existing query parser's current bound. If a body exceeds the pair limit or contains malformed encoding, return one fixed error and no partial result.
 
@@ -22,7 +22,8 @@ These are proposed semantics, not compatibility guarantees. Before implementatio
 | Repeated `Content-Type` fields | Fixed media-type error |
 | Wrong or unsupported media type | Fixed media-type error |
 | Ordered duplicate keys, `+`, `%HH`, and a value containing `=` | Preserve order and duplicates; decode once |
-| Empty segments, a key without `=`, an empty value, or an empty key | Apply the documented pair rules above |
+| Empty segments, a key without `=`, or an empty value | Apply the documented pair rules above |
+| An empty key, including `=value` | Fixed decode error; no partial result |
 | Incomplete or non-hex percent escape | Fixed decode error; no partial result |
 | Exactly 32 pairs and then 33 pairs | Accept the boundary; reject the excess |
 | Body at and above the configured request-body limit | Decode the in-limit body; reject excess at the transport layer |
