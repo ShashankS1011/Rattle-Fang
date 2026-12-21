@@ -478,7 +478,7 @@ def metadata(cpus, binaries, output):
     return {
         "fang_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         "rattle_commit": os.environ["RATTLE_COMMIT"],
-        "rattle_source_commit": "db08a81b2741e2ff93e2e4f05929011c99f8c95b",
+        "rattle_source_commit": "7a9c4cb7577846e9db40aeb9883ad66d7c761277",
         "bazel_version": subprocess.check_output(["bazel", "--version"], text=True).strip(),
         "go_version": subprocess.check_output(["go", "version"], text=True).strip(),
         "gin_version": "v1.12.0",

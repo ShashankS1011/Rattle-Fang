@@ -6,6 +6,6 @@ bazel_dep(name = "rattle")
 git_override(
     module_name = "rattle",
     remote = "https://github.com/hvckfy/rattle.git",
-    commit = "db08a81b2741e2ff93e2e4f05929011c99f8c95b",
+    commit = "7a9c4cb7577846e9db40aeb9883ad66d7c761277",
     strip_prefix = "rattle",
 )
