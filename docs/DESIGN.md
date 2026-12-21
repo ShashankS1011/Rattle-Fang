@@ -64,6 +64,12 @@ The handler borrows a read-only request. `method()` and `target()` expose the or
 
 `Response::new(status, body)` takes ownership of at most 65,536 bytes. `Status::Ok`, `NotFound`, `BadRequest`, and `NoContent` select 200, 404, 400, and 204 respectively. Construction returns `None` above the body cap or for a nonempty 204. Adding variants to this unstable public enum can break exhaustive matches. `HEAD` handlers run normally; metadata is sent, but neither a payload nor `Content-Length` is sent for `HEAD` or 204. Fang writes application responses in the request version. Method tokens are routing keys, not full HTTP method implementations; Fang does not tunnel for `CONNECT`. Handler execution is not subject to either I/O deadline.
 
+### In-memory attachments
+
+`Response::attachment(filename: &[u8], body: Vec<u8>) -> Result<Response, ApplicationError>` takes ownership of 0–65,536 application-supplied bytes and returns a 200 response with `Content-Type: application/octet-stream` and one `Content-Disposition: attachment; filename="..."` field. The filename must be 1–128 ASCII bytes, start with a letter or digit, and otherwise contain only letters, digits, `.`, `_`, or `-`. Invalid names and oversized bodies return `ApplicationError::Internal`; Fang never rewrites the name. The configured server response cap still applies: an oversized response becomes the existing redacted 500, without attachment metadata. HEAD retains both fields but omits the body and `Content-Length`.
+
+The filename is an advisory label, not a local path. The constructor does not consult the request, open files, infer MIME types, process ranges, or stream the body. Root containment, symlink handling, static-file serving, and templates remain Planned; the filename grammar provides no filesystem guarantees.
+
 ### Compiled pattern routing (implemented; hosted verification passed)
 
 `RouterBuilder::new(middleware)` starts a table separate from legacy `Route` slices. Register `add_pattern(method, pattern, handler, middleware)`, then consume the builder with `build()`. `serve_one_with_router(listener, router)` borrows the resulting reusable router for one synchronous exchange. It uses the same parser, deadlines, callback results, error redaction, and response framing as exact routing.

@@ -14,6 +14,7 @@ Fang is an experimental framework under development. Its [HTTP exchange](../src/
 - FANG-018 is complete. The [scoped middleware and policy tests](../tests/consumer/context_loopback.rt) passed the hosted consumer and exchange checks; extracted-archive reproduction passed as well. The additive layers and error policies apply to compiled routing; exact-route behavior remains unchanged and panics are not recovered.
 - FANG-019 is complete. The [concurrent lifecycle tests](../tests/consumer/standalone_server.rt) and injected fatal-accept test passed on hosted Linux, as did source-archive reproduction. Worker count and FIFO capacity are bounded; overload closes the accepted socket. The drain cutoff limits queued work starts, not completion of active exchanges or synchronous callbacks.
 - FANG-022 is in progress. `App::enable_nosniff()` opts into one fixed `X-Content-Type-Options: nosniff` field on normal and early matched-route responses. Exact-head consumer and extracted-archive checks passed on PR #42 at `c6918b9802fe4f5193d10d894d33ff37671c8401`. Request IDs, logging, CORS, rate limiting, proxy trust, and other security policies are not implemented.
+- FANG-024 is in progress. The [attachment constructor](DESIGN.md#in-memory-attachments) and [downstream wire tests](../tests/consumer/attachment_example.rt) are implemented; hosted verification is pending. Rooted file serving and templates remain Planned.
 
 Upstream [Rattle](https://github.com/anthropics/rattle) is a research preview and warns against using it for production use cases.
 
