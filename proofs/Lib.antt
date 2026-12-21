@@ -8,6 +8,9 @@ from std.List use List, ◌++◌
 from Prim.Native.Nat use ℕ, ◌+◌
 from native.List use drop, drop-drop, take, take-append-drop
 from Rattle.core.specs.Lemmas.Auto use auto
+pub from Rattle.core.specs.Lemmas.Auto use auto as protocol-chunk_data-consume-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as chunk_size-step-default_tactic
+pub from Rattle.core.specs.Lemmas.Auto use auto as content_length-step-default_tactic
 
 buffered_partition {ℓ} : {A : Type ℓ} (start count : ℕ) (buf : List A)
     → take count (drop start buf) ++ drop (start + count) buf ≡ drop start buf
@@ -16,10 +19,6 @@ buffered_partition start count buf =
     ∙ take-append-drop count (drop start buf)
 
 pub ruleset buffered_body-copy_buffered-default_tactic = (auto, buffered_partition)
-
-pub from Rattle.core.specs.Lemmas.Auto use auto as protocol-chunk_data-consume-default_tactic
-pub from Rattle.core.specs.Lemmas.Auto use auto as chunk_size-step-default_tactic
-pub from Rattle.core.specs.Lemmas.Auto use auto as content_length-step-default_tactic
 
 pub server-poll_listener-poll-answer-requires-clause-buffer_1_not_empty {𝓁} :
     needs.server-poll_listener-poll-answer-requires-clause-buffer_1_not_empty-goal {𝓁}
