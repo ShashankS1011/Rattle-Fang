@@ -1,0 +1,72 @@
+name: Connection tracking probe
+
+on:
+  push:
+    branches: [chore/FANG-031-conntrack-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: benchmarks/gin/go.mod
+          cache: false
+      - name: Build
+        run: |
+          go build -trimpath -o "$RUNNER_TEMP/client" benchmarks/client/main.go
+          cd benchmarks/gin && go build -mod=readonly -trimpath -o "$RUNNER_TEMP/gin" .
+      - name: Describe the runner
+        run: |
+          uname -r
+          ulimit -n
+          sudo sysctl net.netfilter.nf_conntrack_max net.netfilter.nf_conntrack_count net.netfilter.nf_conntrack_buckets \
+            net.netfilter.nf_conntrack_tcp_timeout_time_wait net.ipv4.tcp_max_tw_buckets net.ipv4.ip_local_port_range \
+            net.core.somaxconn net.ipv4.tcp_tw_reuse || true
+          sudo iptables-save | head -60 || true
+      - name: Open 1.5 million connections with and without connection tracking
+        run: |
+          cat > "$RUNNER_TEMP/fill.sh" <<'SCRIPT'
+          ulimit -n
+          count() { cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo unavailable; }
+          for round in $(seq 1 "$1"); do
+            mkfifo "$RUNNER_TEMP/control"
+            "$RUNNER_TEMP/gin" < "$RUNNER_TEMP/control" > "$RUNNER_TEMP/server.log" 2>&1 &
+            server=$!
+            exec 9> "$RUNNER_TEMP/control"
+            until grep -q READY "$RUNNER_TEMP/server.log"; do sleep 0.05; done
+            port=$(awk '/READY/ {print $2}' "$RUNNER_TEMP/server.log")
+            before=$(count)
+            "$RUNNER_TEMP/client" -port "$port" -clients 64 -requests 1024 -batch 1 > "$RUNNER_TEMP/out.json" || true
+            after=$(count)
+            python3 -I - "$RUNNER_TEMP/out.json" "$round" "$before" "$after" <<'PY'
+          import json, sys
+          raw = json.load(open(sys.argv[1]))
+          times = sorted(raw["latency_ns"])
+          p99 = times[int(len(times) * 0.99)] / 1e6 if times else None
+          print(f"round {sys.argv[2]}: connections {raw['connections']}, errors {len(raw['errors'])}, "
+                f"req/s {len(times) * 1e9 / raw['elapsed_ns']:.0f}, p99 ms {p99}, tracked {sys.argv[3]} -> {sys.argv[4]}", flush=True)
+          PY
+            exec 9>&-
+            wait "$server" || true
+            rm "$RUNNER_TEMP/control"
+          done
+          SCRIPT
+          echo "== runner namespace"
+          bash "$RUNNER_TEMP/fill.sh" 24
+          sudo dmesg | grep -i conntrack | tail -5 || true
+          echo "== separate namespace"
+          sudo ip netns add latency
+          sudo ip -n latency link set lo up
+          sudo --preserve-env nsenter --net=/run/netns/latency --setuid "$(id -u)" --setgid "$(id -g)" \
+            env "PATH=$PATH" "HOME=$HOME" bash "$RUNNER_TEMP/fill.sh" 24
