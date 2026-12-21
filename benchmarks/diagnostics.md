@@ -77,3 +77,20 @@ The table pairs each fresh 128-backlog process with its 4096-backlog process fro
 | 16,384 | 50 ms | 2 | 10,095 | 156 / 155 | 29,572 | 0 / 0 |
 
 Both arms had no 100 ms tails in the two 4,096-request synchronized controls. In the other six paired cells, the 128 arm had 44–585 requests at or above 100 ms, while the 4096 arm had none. This single-run, counterbalanced result is consistent with the requested listen backlog affecting these finite batches under this workload and runner. It does not establish a stable throughput or capacity result or generalize to other workloads or hosts. Shared network-namespace TCP counters remain noncausal observations and are not used to attribute the result.
+
+### Independent same-head replication
+
+The independent [backlog run 50703336477, attempt 1](https://github.com/hvckfy/Rattle-Fang/actions/runs/50703336477) used the same Fang and Rattle commits, workflow, and `ubuntu-24.04` runner class as the first run; the runner reported an Intel Xeon 6975P-C. Proofs were enabled, and all 16 process records passed with the expected response counts, zero errors, clean exits, measured listener identities, untruncated sampling, and distinct calibrated Send-Q values of 128 and 4096 under `somaxconn=4096`.
+
+| Requests | Stagger | Rep | Backlog 128: req/s | Backlog 128: tails ≥100 ms | Backlog 4096: req/s | Backlog 4096: tails ≥100 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,096 | 0 ms | 1 | 3,867 | 132 | 40,632 | 0 |
+| 4,096 | 0 ms | 2 | 37,029 | 0 | 39,808 | 0 |
+| 4,096 | 50 ms | 1 | 3,584 | 6 | 40,942 | 0 |
+| 4,096 | 50 ms | 2 | 3,757 | 139 | 38,146 | 0 |
+| 16,384 | 0 ms | 1 | 12,668 | 92 | 45,688 | 0 |
+| 16,384 | 0 ms | 2 | 11,918 | 348 | 44,773 | 0 |
+| 16,384 | 50 ms | 1 | 7,492 | 159 | 45,264 | 0 |
+| 16,384 | 50 ms | 2 | 13,194 | 218 | 43,689 | 0 |
+
+This replication again observed at least one 100 ms tail in every 128-backlog cell except one, and none in the 4096-backlog arm. However, the 128-backlog 4,096-request synchronized control varied sharply between repetitions (3,867 and 37,029 requests/s, with 132 and zero tails), demonstrating substantial run-to-run variation. Across both runs, this is repeated workload-specific evidence consistent with a backlog effect on connection-establishment tails, not proof of a universal causal mechanism, a stable throughput gain, or a capacity limit. Namespace-wide overflow, drop, and retransmission deltas are recorded as context only; they do not identify which listener caused an event.
