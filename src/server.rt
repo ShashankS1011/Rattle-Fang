@@ -86,6 +86,8 @@ struct Queue {
 struct Pool {
     queue: Mutex<Queue>,
     ready: Condvar,
+    /// False once admission ends. Changes only under the queue lock.
+    open: AtomicBool,
 }
 
 impl Pool {
@@ -93,6 +95,7 @@ impl Pool {
         Self {
             queue: Mutex::new(Queue { jobs: VecDeque::with_capacity(capacity), draining: None, closed: false }),
             ready: Condvar::new(),
+            open: AtomicBool::new(true),
         }
     }
 
@@ -123,6 +126,7 @@ impl Pool {
 
     fn close(&self) {
         let mut queue = self.queue.lock().unwrap();
+        self.open.store(false, Ordering::Release);
         queue.closed = true;
         queue.jobs.clear();
         self.ready.notify_all();
@@ -276,10 +280,8 @@ fn concurrent<F: FnMut() -> io::Result<(TcpStream, SocketAddr)>, P: FnMut() -> i
         for _ in 0..limits.workers {
             if let Err(error) = thread::Builder::new().spawn_scoped(scope, || {
                 while let Some((stream, start)) = pool.next() {
-                    let _ = exchange_bounded(stream, start, &service, config, max_requests, || {
-                        let queue = pool.queue.lock().unwrap();
-                        !queue.closed && queue.draining.is_none() && !stop.load(Ordering::Acquire)
-                    });
+                    let _ = exchange_bounded(stream, start, &service, config, max_requests,
+                        || pool.open.load(Ordering::Acquire) && !stop.load(Ordering::Acquire));
                 }
             }) {
                 pool.close();
@@ -326,6 +328,7 @@ fn admit<F: FnMut() -> io::Result<(TcpStream, SocketAddr)>, P: FnMut() -> io::Re
             Err(error) => break (queue, Err(error)),
         }
     };
+    pool.open.store(false, Ordering::Release);
     let deadline = outcome.and_then(|_| Instant::try_now()?.checked_add(limits.drain_timeout)
         .ok_or(io::ErrorKind::InvalidInput.into()));
     if deadline.is_err() { queue.closed = true; }
