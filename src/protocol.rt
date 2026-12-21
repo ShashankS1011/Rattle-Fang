@@ -629,10 +629,8 @@ impl Fields {
             if self.length.is_some() || self.transfer.is_some() || value.is_empty() { return false; }
             let mut length: usize = 0;
             for &b in value {
-                if !b.is_ascii_digit() { return false; }
-                // At the 64 KiB cap this step is at most 65536 * 10 + 9,
-                // even for a head full of digits. Above the cap only syntax is checked.
-                if length <= BODY_LIMIT { length = length * 10 + (b - b'0') as usize; }
+                let Some(next) = crate::content_length::step(length, b) else { return false };
+                length = next;
             }
             self.length = Some(length);
         } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
@@ -989,6 +987,19 @@ fn rejected_fields_and_framing() {
     assert!(matches!(parse(b"GET / HTTP/1.0\r\nHost:a\r\nHost:b\r\n\r\n"), Progress::Reject(_)));
     assert!(matches!(parse(b"GET / HTTP/1.0\r\nContent-Length:\t000 \r\n\r\n"),
         Progress::Complete(Version::V10, _)));
+}
+
+#[test]
+fn content_length_step_checks_syntax_even_after_the_limit() {
+    use crate::content_length::step;
+    assert_eq!(step(0, b'0'), Some(0));
+    assert_eq!(step(6553, b'6'), Some(65536));
+    assert_eq!(step(65536, b'9'), Some(655369));
+    assert_eq!(step(65537, b'0'), Some(65537));
+    assert_eq!(step(usize::MAX, b'9'), Some(usize::MAX));
+    assert_eq!(step(0, b'/'), None);
+    assert_eq!(step(65537, b':'), None);
+    assert_eq!(step(usize::MAX, 255), None);
 }
 
 #[test]
