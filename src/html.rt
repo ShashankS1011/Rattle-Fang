@@ -47,7 +47,7 @@ fn escapes_entities_and_preserves_other_utf8() {
 fn output_is_bounded_by_body_limit() {
     let plain = vec![b'x'; BODY_LIMIT];
     assert_eq!(escape_html_text(&plain).unwrap().len(), BODY_LIMIT);
-    let mut expanded = vec![b'x'; BODY_LIMIT - 4];
+    let mut expanded = vec![b'x'; BODY_LIMIT - 5];
     expanded.push(b'&');
     let exact = escape_html_text(&expanded).unwrap();
     assert_eq!(exact.len(), BODY_LIMIT);
