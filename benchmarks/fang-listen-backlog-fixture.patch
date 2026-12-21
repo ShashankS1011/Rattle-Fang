@@ -1,0 +1,11 @@
+diff --git a/src/server.rt b/src/server.rt
+--- a/src/server.rt
++++ b/src/server.rt
+@@ -147,6 +147,6 @@
+     fn bind_limited<A: ToSocketAddrs>(address: A, config: ServerConfig, max_requests: usize) -> io::Result<Self> {
+         config.validate()?;
+-        let listener = TcpListener::bind(address)?;
++        let listener = TcpListener::bind_with_backlog(address, 4096)?;
+         listener.set_nonblocking(true)?;
+         Ok(Self { listener, config, max_requests })
+     }

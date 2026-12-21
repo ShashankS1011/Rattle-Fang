@@ -1,0 +1,94 @@
+diff --git a/rattle/library/third_party/rust/std/src/net/tcp.rt b/rattle/library/third_party/rust/std/src/net/tcp.rt
+index 9468b95e4e68..c2c59c872106 100644
+--- a/rattle/library/third_party/rust/std/src/net/tcp.rt
++++ b/rattle/library/third_party/rust/std/src/net/tcp.rt
+@@ -14,8 +14,8 @@ use crate::os::fd::{
+ use crate::string::String;
+ use crate::vec::Vec;
+ 
+-/// How many connections may wait to be accepted.
+-const BACKLOG: u32 = 128;
++/// The backlog requested by `TcpListener::bind`.
++const DEFAULT_BACKLOG: u32 = 128;
+ 
+ pub struct TcpStream(Socket);
+ 
+@@ -325,14 +325,31 @@ impl Debug for TcpStream {
+ pub struct TcpListener(Socket);
+ 
+ impl TcpListener {
+-    /// It tries each address in turn. Linux picks the port if it is 0.
++    /// Tries each address in turn with a default listen backlog of 128.
++    /// Linux picks the port if it is 0.
+     #[partial]
+     #[never_panics]
+     #[unconfined]
+     pub fn bind<A: ToSocketAddrs>(addresses: A) -> io::Result<TcpListener> {
++        TcpListener::bind_with_backlog(addresses, DEFAULT_BACKLOG)
++    }
++
++    /// Like `bind`, but requests a specific queue length for connections awaiting accept.
++    /// Linux may cap this value at `somaxconn`. Values above the signed 32-bit
++    /// range are rejected before address resolution.
++    #[partial]
++    #[never_panics]
++    #[unconfined]
++    pub fn bind_with_backlog<A: ToSocketAddrs>(
++        addresses: A,
++        backlog: u32,
++    ) -> io::Result<TcpListener> {
++        if backlog > 0x7fff_ffff {
++            return Err(Error::from(io::ErrorKind::InvalidInput));
++        }
+         let mut last = unresolved();
+         for address in addresses.to_socket_addrs()? {
+-            match TcpListener::bind_to(address) {
++            match TcpListener::bind_to(address, backlog) {
+                 Ok(listener) => return Ok(listener),
+                 Err(error) => last = error,
+             }
+@@ -343,11 +360,11 @@ impl TcpListener {
+     #[partial]
+     #[never_panics]
+     #[unconfined]
+-    fn bind_to(address: SocketAddr) -> io::Result<TcpListener> {
++    fn bind_to(address: SocketAddr, backlog: u32) -> io::Result<TcpListener> {
+         let socket = Socket::new(family(address), Kind::Stream)?;
+         socket.reuse_address()?;
+         socket.bind(encode(address).as_slice())?;
+-        socket.listen(BACKLOG)?;
++        socket.listen(backlog)?;
+         Ok(TcpListener(socket))
+     }
+ 
+diff --git a/rattle/tests/programs/linux/tcp/src/main.rt b/rattle/tests/programs/linux/tcp/src/main.rt
+index 831b975f9e93..feb84a35876b 100644
+--- a/rattle/tests/programs/linux/tcp/src/main.rt
++++ b/rattle/tests/programs/linux/tcp/src/main.rt
+@@ -50,6 +50,18 @@ fn connect() -> io::Result<(TcpStream, TcpStream)> {
+     Ok((client, server))
+ }
+ 
++fn custom_backlog() -> io::Result<()> {
++    let listener = TcpListener::bind_with_backlog("127.0.0.1:0", 4096)?;
++    let _client = TcpStream::connect(listener.local_addr()?)?;
++    let _accepted = listener.accept()?;
++
++    match TcpListener::bind_with_backlog("127.0.0.1:0", 0x8000_0000) {
++        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
++        Err(error) => Err(error),
++        Ok(_) => Err(io::Error::from(io::ErrorKind::InvalidData)),
++    }
++}
++
+ fn tune() -> io::Result<()> {
+     let (client, _server) = connect()?;
+     set_quick_ack(&client, 0);
+@@ -127,6 +139,7 @@ fn rename() {
+ }
+ 
+ fn main() -> io::Result<()> {
++    custom_backlog()?;
+     tune()?;
+     inspect()?;
+     stall()?;
