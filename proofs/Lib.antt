@@ -11,7 +11,7 @@ from Rattle.core.specs.Lemmas.Auto use auto
 pub from Rattle.core.specs.Lemmas.Auto use auto as chunk_size-step-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as content_length-step-default_tactic
 
-buffered_partition {ℓ} : {A : Type ℓ} (start count : ℕ) (buf : List A)
+pub buffered_partition {ℓ} : {A : Type ℓ} (start count : ℕ) (buf : List A)
     → take count (drop start buf) ++ drop (start + count) buf ≡ drop start buf
 buffered_partition start count buf =
     ap (λ rest. take count (drop start buf) ++ rest) (sym (drop-drop count start buf))
