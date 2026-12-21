@@ -6,6 +6,7 @@ mod json;
 mod protocol;
 mod routing;
 mod server;
+mod streaming;
 
 pub use crate::app::App;
 pub use crate::context::{ApplicationError, RequestValues, RequestValuesError};
@@ -14,6 +15,7 @@ pub use crate::protocol::{Request, Response, Status};
 pub use crate::routing::{ContextLayer, ContextMiddleware, ContextPostMiddleware, ErrorClass, ErrorHandlers,
     ErrorPolicy, MissPolicy, Middleware, RequestError, Route, RouteGroup, Router, RouterBuilder};
 pub use crate::server::{ConcurrentConfig, Server, ServerConfig};
+pub use crate::streaming::{SseWriter, StreamWriter};
 
 use crate::protocol::{Head, Progress};
 use std::io::{self, Read, Write};
@@ -137,9 +139,13 @@ fn exchange_bounded<F: Fn() -> bool>(mut stream: TcpStream, start: Instant, serv
     for index in 0..max_requests {
         match exchange_message(&mut stream, &mut input, start, service, config, index != 0,
             index + 1 < max_requests, &may_continue) {
-            Some(reuse) => {
+            Some(Delivery::Buffered(reuse)) => {
                 wrote = true;
                 if !reuse { break; }
+            }
+            Some(Delivery::Stream(sent)) => {
+                staged_close(&mut stream, config, &mut input.bytes)?;
+                return sent;
             }
             None => { result = None; break; }
         }
@@ -148,8 +154,10 @@ fn exchange_bounded<F: Fn() -> bool>(mut stream: TcpStream, start: Instant, serv
     result
 }
 
+enum Delivery { Buffered(bool), Stream(Option<()>) }
+
 fn exchange_message<F: Fn() -> bool>(stream: &mut TcpStream, input: &mut Input, mut start: Instant,
-    service: &Service, config: &ServerConfig, followup: bool, below_cap: bool, may_continue: &F) -> Option<bool> {
+    service: &Service, config: &ServerConfig, followup: bool, below_cap: bool, may_continue: &F) -> Option<Delivery> {
     use crate::routing::Outcome;
     if followup {
         if !may_continue() { return None; }
@@ -176,8 +184,18 @@ fn exchange_message<F: Fn() -> bool>(stream: &mut TcpStream, input: &mut Input, 
             match result {
                 None => protocol::response(Some(version)),
                 Some(Ok(Outcome::Normal(response))) => {
-                    reuse = below_cap && may_continue() && request.permits_reuse(version);
-                    protocol::handler_response(version, &response, request.method(), reuse)
+                    if let Some(producer) = response.producer() {
+                        let is_head = request.method() == b"HEAD";
+                        if matches!(version, protocol::Version::V11) {
+                            let head = protocol::stream_head(&response);
+                            return Some(Delivery::Stream(streaming::write_stream(stream, &head, producer,
+                                is_head, config.response_body_limit, config.write_timeout)));
+                        }
+                        protocol::unsupported(is_head)
+                    } else {
+                        reuse = below_cap && may_continue() && request.permits_reuse(version);
+                        protocol::handler_response(version, &response, request.method(), reuse)
+                    }
                 }
                 Some(Ok(Outcome::Terminal(response))) => protocol::handler_response(version, &response, request.method(), false),
                 Some(Err(error)) => protocol::application_error(version, error, request.method() == b"HEAD"),
@@ -190,6 +208,7 @@ fn exchange_message<F: Fn() -> bool>(stream: &mut TcpStream, input: &mut Input, 
     }?;
     let write_start = Instant::try_now().ok()?;
     write_response(stream, &wire, reuse, || remaining(write_start, config.write_timeout, config.write_timeout))
+        .map(Delivery::Buffered)
 }
 
 // Send FIN after the complete response, before closing with unread input.
@@ -220,6 +239,11 @@ fn staged_close_with_clock<F: FnMut() -> Option<Instant>>(stream: &mut TcpStream
 // None means incomplete. A full but late write still requires staged close,
 // even if this was the first response and the head advertised persistence.
 fn write_response<F: FnMut() -> Option<Duration>>(stream: &mut TcpStream, wire: &[u8], reuse: bool,
+    budget: F) -> Option<bool> {
+    write_on_time(stream, wire, budget).map(|on_time| reuse && on_time)
+}
+
+fn write_on_time<F: FnMut() -> Option<Duration>>(stream: &mut TcpStream, wire: &[u8],
     mut budget: F) -> Option<bool> {
     let mut offset = 0;
     while offset < wire.len() {
@@ -228,8 +252,7 @@ fn write_response<F: FnMut() -> Option<Duration>>(stream: &mut TcpStream, wire: 
         if n == 0 { return None; }
         offset += n;
     }
-    let on_time = budget().is_some();
-    Some(reuse && on_time)
+    Some(budget().is_some())
 }
 
 #[test]

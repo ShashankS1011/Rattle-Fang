@@ -1,0 +1,102 @@
+use crate::{remaining, write_on_time, RequestError};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+pub(super) enum Producer {
+    Bytes(Box<dyn Fn(&mut StreamWriter) -> Result<(), RequestError> + Send + Sync + 'static>),
+    Events(Box<dyn Fn(&mut SseWriter) -> Result<(), RequestError> + Send + Sync + 'static>),
+}
+
+/// A synchronous writer borrowed only for the duration of a stream producer.
+pub struct StreamWriter<'a> {
+    socket: &'a mut TcpStream,
+    start: Instant,
+    timeout: Duration,
+    limit: usize,
+    failed: bool,
+}
+
+impl StreamWriter<'_> {
+    fn send(&mut self, bytes: &[u8]) -> Result<(), RequestError> {
+        let start = self.start;
+        let timeout = self.timeout;
+        if self.failed || write_on_time(self.socket, bytes, || remaining(start, timeout, timeout)) != Some(true) {
+            self.failed = true;
+            return Err("stream write failed");
+        }
+        Ok(())
+    }
+
+    /// Send one chunk directly. Empty data is a no-op, not an end marker.
+    pub fn write(&mut self, bytes: &[u8]) -> Result<(), RequestError> {
+        if self.failed { return Err("stream write failed"); }
+        if bytes.len() > self.limit {
+            self.failed = true;
+            return Err("chunk exceeds response limit");
+        }
+        if bytes.is_empty() { return Ok(()); }
+        // The configured maximum is 65536 (five hexadecimal digits).
+        let mut size = [0, 0, 0, 0, 0, b'\r', b'\n'];
+        let mut offset = size.len() - 2;
+        let mut n = bytes.len();
+        while n != 0 {
+            offset -= 1;
+            size[offset] = b"0123456789abcdef"[n % 16];
+            n /= 16;
+        }
+        self.send(&size[offset..])?;
+        self.send(bytes)?;
+        self.send(b"\r\n")
+    }
+}
+
+/// A data-only event writer; each successful event occupies one chunk.
+pub struct SseWriter<'a>(StreamWriter<'a>);
+
+impl SseWriter<'_> {
+    pub fn event(&mut self, data: &str) -> Result<(), RequestError> {
+        let writer = &mut self.0;
+        if writer.failed { return Err("stream write failed"); }
+        let prefix = b"data:";
+        if data.len() > writer.limit {
+            writer.failed = true;
+            return Err("event exceeds response limit");
+        }
+        let mut size = 1; // final blank line
+        for line in data.as_bytes().split(|b| *b == b'\n') {
+            // EventSource removes one optional space after the colon.
+            let overhead = prefix.len() + 1 + if line.starts_with(b" ") { 1 } else { 0 };
+            if line.contains(&b'\r') || overhead + line.len() > writer.limit - size {
+                writer.failed = true;
+                return Err("invalid or oversized event");
+            }
+            size += overhead + line.len();
+        }
+        let mut event = Vec::with_capacity(size);
+        for line in data.as_bytes().split(|b| *b == b'\n') {
+            event.extend_from_slice(prefix);
+            if line.starts_with(b" ") { event.push(b' '); }
+            event.extend_from_slice(line);
+            event.push(b'\n');
+        }
+        event.push(b'\n');
+        writer.write(&event)
+    }
+}
+
+pub(super) fn write_stream(socket: &mut TcpStream, head: &[u8], producer: &Producer,
+    is_head: bool, limit: usize, timeout: Duration) -> Option<()> {
+    let start = Instant::try_now().ok()?;
+    let mut writer = StreamWriter { socket, start, timeout, limit, failed: false };
+    writer.send(head).ok()?;
+    if is_head { return Some(()); }
+    match producer {
+        Producer::Bytes(run) => run(&mut writer).ok()?,
+        Producer::Events(run) => {
+            let mut events = SseWriter(writer);
+            run(&mut events).ok()?;
+            writer = events.0;
+        }
+    }
+    writer.send(b"0\r\n\r\n").ok()
+}

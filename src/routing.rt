@@ -276,7 +276,11 @@ impl Entry {
             None => call_handler(&self.handler, request, &mut values)?,
         };
         while let Some(post) = posts.pop() {
+            let streaming = draft.producer().is_some();
             post(request, &mut values, &mut draft).map_err(ErrorClass::Typed)?;
+            if streaming && draft.producer().is_none() {
+                return Err(ErrorClass::Typed(ApplicationError::Internal));
+            }
         }
         Ok(draft)
     }
@@ -425,7 +429,7 @@ impl Router {
             ErrorClass::Typed(error) => protocol::error_draft(error),
         };
         let Some(policy) = self.policies.on_error else { return Ok(stock); };
-        let mut draft = stock.copy_draft();
+        let mut draft = stock.copy_draft().ok_or(ApplicationError::Internal)?;
         let accepted = policy(request, class, &mut draft);
         finish_policy(stock, draft, accepted, limit)
     }
@@ -461,7 +465,7 @@ impl Router {
             (Response::method_not_allowed(allow), self.policies.method_not_allowed)
         };
         let Some(policy) = policy else { return Ok(Outcome::Normal(stock)); };
-        let mut draft = stock.copy_draft();
+        let mut draft = stock.copy_draft().ok_or(ApplicationError::Internal)?;
         let accepted = policy(request, &mut draft);
         finish_policy(stock, draft, accepted, response_limit).map(Outcome::Normal)
     }

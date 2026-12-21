@@ -112,6 +112,16 @@ Request one spends its read budget from accept, including queue time. After a re
 
 When a persistent connection ends after any completed response write, Fang shuts down the write side and discards, without parsing, up to 64 KiB of unread socket data. If the final write completes after its deadline, the response is complete but the connection cannot be reused. Cancellation and failures while receiving a follow-up also take this close path. Discard stops at peer EOF, a read failure, or a total budget of 100 ms (less if the idle timeout is shorter). This gives a peer a chance to receive the final response and FIN without leaving a worker indefinitely draining input; it does not guarantee delivery after a transport failure or an unbounded pipeline.
 
+### Provisional streaming contract (not hosted-verified)
+
+The [streaming consumer](../tests/consumer/streaming.rt) exercises two experimental 200 response drafts. `Response::stream` owns a synchronous producer that borrows a `StreamWriter`; `Response::sse` supplies an `SseWriter` and the `text/event-stream` media type. Neither producer runs during route dispatch or reverse middleware finalization. A streaming draft rejects `set_body`. A post-handler can still fail before commitment.
+
+For HTTP/1.1, the head advertises `Transfer-Encoding: chunked` and `Connection: close`. Each nonempty `write` is one chunk; an empty write emits nothing. `event` accepts UTF-8 data without CR, prefixes each LF-separated line (including empty or trailing lines) with `data:`, and ends the event with a blank line. The configured response-body limit applies separately to each chunk or complete encoded event, before emitting any part of it. Fang retains no prior chunks. Completing a blocking write is not a flush or peer-delivery guarantee.
+
+The write deadline runs from the first head write through the final chunk and includes time spent in the producer. After a write failure the writer rejects further output. A failed producer or incomplete stream closes without a fallback response. A successful producer ends with the zero chunk. HEAD sends the head without invoking the producer or emitting a terminator. HTTP/1.0 receives a buffered 501 instead. Neither case permits connection reuse.
+
+Disconnects are observed by writing, not by inspecting the read side. A producer occupies the connection's worker until it returns, including during shutdown. The I/O deadline does not interrupt application code or guarantee that shutdown returns within a fixed time.
+
 ### Response metadata
 
 Fang emits fields in insertion order. Across all helpers, metadata is limited to 32 lines and 8,192 bytes, counting each `name: value` and CRLF but not the status line or framing. Failed additions leave the response unchanged.

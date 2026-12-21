@@ -1,6 +1,16 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 load("@rattle//tests:defs.bzl", "PANICKED", "program_test")
 
+program_test(
+    name = "streaming",
+    root = "streaming.rt",
+    srcs = ["streaming.rt"],
+    deps = ["@fang//:fang", "@rattle//library/std"],
+    const_eval = True,
+    interpret = False,
+    loopback = True,
+)
+
 rattle_binary(
     name = "app_example",
     root = "app_example.rt",
