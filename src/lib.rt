@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 
 mod app;
+mod chunk_size;
 mod content_length;
 mod context;
 mod json;
