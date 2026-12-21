@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 
 mod app;
+mod buffered_body;
 mod chunk_size;
 mod content_length;
 mod context;
@@ -82,12 +83,8 @@ fn read_request<F: Fn() -> bool>(stream: &mut TcpStream, input: &mut Input, star
                     if head.chunked() {
                         return read_chunks(stream, input, start, config, &may_read, version, request);
                     }
-                    let mut offset = 0;
-                    while input.next < input.end && offset < request.body.len() {
-                        request.body[offset] = input.bytes[input.next];
-                        input.next += 1;
-                        offset += 1;
-                    }
+                    let mut offset = buffered_body::copy_buffered(&input.bytes, &mut input.next,
+                        input.end, &mut request.body)?;
                     while offset < request.body.len() {
                         if !may_read() { return None; }
                         stream.set_read_timeout(Some(remaining(start, config.read_timeout, config.idle_timeout)?)).ok()?;
@@ -250,6 +247,32 @@ fn complete_but_late_write_is_terminal_not_incomplete() {
     let mut wire = Vec::new();
     client.read_to_end(&mut wire).unwrap();
     assert_eq!(wire.as_slice(), b"y");
+}
+
+#[test]
+fn buffered_body_respects_both_slice_boundaries() {
+    let bytes = b"xABGT";
+    for start in 0..=bytes.len() + 1 {
+        for end in 0..=bytes.len() + 1 {
+            for capacity in 0..=bytes.len() {
+                let mut dst = *b"12345";
+                let original = dst;
+                let mut next = start;
+                let result = buffered_body::copy_buffered(bytes, &mut next, end, &mut dst[..capacity]);
+                if start > end || end > bytes.len() {
+                    assert_eq!(result, None);
+                    assert_eq!(next, start);
+                    assert_eq!(dst, original);
+                } else {
+                    let count = (end - start).min(capacity);
+                    assert_eq!(result, Some(count));
+                    assert_eq!(next, start + count);
+                    assert_eq!(&dst[..count], &bytes[start..next]);
+                    assert_eq!(&dst[count..], &original[count..]);
+                }
+            }
+        }
+    }
 }
 
 #[test]
