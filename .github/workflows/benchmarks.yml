@@ -123,9 +123,9 @@ jobs:
               if [[ "$arm" == probe ]]; then
                 git apply --check "$patch"
                 git apply "$patch"
-                test "$(git diff --name-only)" = src/server.rt
+                test "$(git diff --name-only)" = $'proofs/Lib.antt\nsrc/server.rt'
               fi
-              echo "$arm $(git rev-parse HEAD) $(sha256sum src/server.rt)" >> "$out/accept-provenance.log"
+              echo "$arm $(git rev-parse HEAD) $(sha256sum src/server.rt proofs/Lib.antt)" >> "$out/accept-provenance.log"
               cd benchmarks
               test "$(cat .bazelversion)" = "$(cat ../.bazelversion)"
               test "$(bazel --version)" = "bazel $(cat .bazelversion)"

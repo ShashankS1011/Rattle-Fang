@@ -78,16 +78,29 @@ class AcceptTests(unittest.TestCase):
                 path.write_text(bad)
                 self.assertIsNone(accept_trace(path, [5, 28])["value"])
 
+    def test_trace_requires_accept_in_host_clock_window(self):
+        start = 80_000_000_000_000
+        with tempfile.TemporaryDirectory() as temp, patch("run.TRACE_CAPS", (2,)):
+            path = Path(temp) / "trace"
+            for timestamp in (start + 10, 10):
+                path.write_text(f"FANG_EVENT 2 0 {timestamp} accepted 4 0 1 -1\n"
+                                f"FANG_EVENT 2 0 {start + 20} would_block -1 0 0 -1\nFANG_END 1 0 2 2 0 0\n")
+                trace = accept_trace(path, [start, start + 30])
+                if timestamp < start:
+                    self.assertIsNone(trace["value"])
+                    self.assertEqual(trace["reason"], "no timestamped accepted event in measurement window")
+                else:
+                    self.assertEqual(trace["value"]["measurement_events"], {"accepted": 1, "would_block": 1})
+
     def test_admission_outcome_survives_phase_cutoff(self):
         prefix = "FANG_EVENT 2 0 5 accepted 4 0 1 -1\n"
         for kind, fd, seq, errno in (("normal_stop", -1, 0, -1), ("accepted_stop", 4, 1, -1),
                                      ("accept_fatal", -1, 0, 24), ("wait_fatal", -1, 0, 9),
-                                     ("accepted_time_failure", 4, 1, -1)):
+                                     ("accepted_time_failure", 4, 2, -1)):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temp, patch("run.TRACE_CAPS", (3,)):
                 path = Path(temp) / "trace"
-                before = prefix if kind == "accepted_stop" else ""
-                path.write_text(before + f"FANG_EVENT 2 0 30 {kind} {fd} 0 {seq} {errno}\n"
-                                + f"FANG_END 1 0 3 {2 if before else 1} 0 0\n")
+                path.write_text(prefix + f"FANG_EVENT 2 0 30 {kind} {fd} 0 {seq} {errno}\n"
+                                + "FANG_END 1 0 3 2 0 0\n")
                 trace = accept_trace(path, [5, 10])["value"]
                 self.assertNotIn(kind, trace["measurement_events"])
                 self.assertEqual(trace["admission_outcome"]["value"], dict(
@@ -102,7 +115,7 @@ class AcceptTests(unittest.TestCase):
                             "FANG_EVENT 2 2 12 dequeue 9 0 1 -1\nFANG_END 1 2 1 1 0 0\n")
             stats = accept_trace(path, [1, 50])["value"]["measurement_intervals_ns"]
             self.assertEqual(stats["enqueue_to_dequeue"]["value"], dict(count=2, p50=8, p99=14, maximum=14))
-            stats = accept_trace(path, [38, 50])["value"]["measurement_intervals_ns"]
+            stats = accept_trace(path, [12, 30])["value"]["measurement_intervals_ns"]
             self.assertIsNone(stats["enqueue_to_dequeue"]["value"])
 
     def test_failed_or_absent_pair_is_not_overhead(self):

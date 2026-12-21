@@ -1,32 +1,35 @@
 --- a/src/server.rt
 +++ b/src/server.rt
-@@ -23,7 +23,53 @@
+@@ -23,7 +23,56 @@
  const ECONNABORTED: i32 = 103;
  const EHOSTDOWN: i32 = 112;
  const EHOSTUNREACH: i32 = 113;
 +
 +const ACCEPT_EVENTS: usize = 262144;
 +const WORKER_EVENTS: usize = 4096;
++const CLOCK_MONOTONIC: u32 = 1;
 +
 +// Each buffer has one writer. No formatting, growth or telemetry mutex while serving.
 +struct Trace {
 +    events: Vec<(i64, &'static str, i32, usize, u64, i32)>,
 +    cap: usize,
-+    origin: Option<Instant>,
 +    overflow: usize,
 +    missing: usize,
 +}
 +
-+fn monotonic_ns(origin: Instant) -> Option<i64> {
-+    let elapsed = Instant::try_now().ok()?.checked_duration_since(origin)?;
-+    let nanos = elapsed.as_nanos();
-+    if nanos > i64::MAX as u128 { return None; }
-+    Some(nanos as i64)
++fn monotonic_ns() -> Option<i64> {
++    let mut bytes = [0; 16];
++    if linux::clock_gettime(CLOCK_MONOTONIC, &mut bytes) != 0 { return None; }
++    let [a, b, c, d, e, f, g, h, i, j, k, l, _, _, _, _] = bytes;
++    let secs = i64::from_le_bytes([a, b, c, d, e, f, g, h]);
++    let nanos = u32::from_le_bytes([i, j, k, l]);
++    if secs < 0 || nanos >= 1_000_000_000 { return None; }
++    secs.checked_mul(1_000_000_000)?.checked_add(nanos as i64)
 +}
 +
 +impl Trace {
-+    fn new(cap: usize, origin: Option<Instant>) -> Self {
-+        Self { events: Vec::with_capacity(cap), cap, origin, overflow: 0, missing: 0 }
++    fn new(cap: usize) -> Self {
++        Self { events: Vec::with_capacity(cap), cap, overflow: 0, missing: 0 }
 +    }
 +
 +    fn mark(&mut self, kind: &'static str, fd: i32, depth: usize) {
@@ -38,7 +41,7 @@
 +            self.overflow = self.overflow.saturating_add(1);
 +            return;
 +        }
-+        let timestamp = self.origin.and_then(monotonic_ns).unwrap_or(-1);
++        let timestamp = monotonic_ns().unwrap_or(-1);
 +        if timestamp < 0 { self.missing = self.missing.saturating_add(1); }
 +        self.events.push((timestamp, kind, fd, depth, id, errno));
 +    }
@@ -54,14 +57,14 @@
  /// Per-connection limits. Both byte caps must be in 1..=65536. Timeouts
  /// must be positive and no longer than 24 hours.
  /// Defaults: 65,536 bytes for each cap and five seconds for each timeout.
-@@ -73,5 +121,5 @@
+@@ -73,5 +122,5 @@
  struct Queue {
 -    jobs: VecDeque<(TcpStream, Instant)>,
 +    jobs: VecDeque<(TcpStream, Instant, u64)>,
      draining: Option<Instant>,
      closed: bool,
  }
-@@ -89,19 +137,26 @@
+@@ -89,19 +138,26 @@
          }
      }
  
@@ -92,7 +95,7 @@
          }
      }
  
-@@ -245,57 +300,105 @@
+@@ -245,57 +301,104 @@
      }
      let service = Service::Compiled(router);
      let pool = Pool::new(limits.queue_capacity);
@@ -102,10 +105,9 @@
 -                while let Some((stream, start)) = pool.next() {
 -                    let _ = exchange_bounded(stream, start, &service, config, max_requests, || {
 -                        let queue = pool.queue.lock().unwrap();
-+    let trace_origin = Instant::try_now().ok();
-+    let mut accept_trace = Trace::new(ACCEPT_EVENTS, trace_origin);
++    let mut accept_trace = Trace::new(ACCEPT_EVENTS);
 +    let mut workers = Vec::with_capacity(limits.workers);
-+    for _ in 0..limits.workers { workers.push(Trace::new(WORKER_EVENTS, trace_origin)); }
++    for _ in 0..limits.workers { workers.push(Trace::new(WORKER_EVENTS)); }
 +    let result = thread::scope(|scope| {
 +        let worker_pool = &pool;
 +        let worker_service = &service;
@@ -221,7 +223,7 @@
          let mut accepts = 0;
          let mut polls = 0;
 -        let result = admit(|| {
-+        let result = admit(&mut Trace::new(0, None), || {
++        let result = admit(&mut Trace::new(0), || {
              accepts += 1;
              assert!(accepts <= 4);
              Err(io::ErrorKind::WouldBlock.into())
@@ -230,7 +232,7 @@
      let pool = Pool::new(1);
      let mut accepts = 0;
 -    let result = admit(|| {
-+    let result = admit(&mut Trace::new(0, None), || {
++    let result = admit(&mut Trace::new(0), || {
          accepts += 1;
          if accepts == 1 { Err(io::ErrorKind::WouldBlock.into()) }
          else { Err(io::Error::from_raw_os_error(EBADF)) }
@@ -244,12 +246,12 @@
              assert!(matches!(pool.queue.try_lock(), Err(TryLockError::WouldBlock)));
              attempted.store(true, Ordering::Release);
 -            assert_eq!(pool.next().is_some(), !fatal);
-+            assert_eq!(pool.next(&mut Trace::new(0, None)).is_some(), !fatal);
++            assert_eq!(pool.next(&mut Trace::new(0)).is_some(), !fatal);
              assert!(TcpListener::bind(address).is_ok());
              finished.store(true, Ordering::Release);
          });
 -        let result = admit(move || probe.fail_accept(), || panic!("unexpected poll"), &pool, &AtomicBool::new(!fatal),
-+        let result = admit(&mut Trace::new(0, None), move || probe.fail_accept(), || panic!("unexpected poll"), &pool, &AtomicBool::new(!fatal),
++        let result = admit(&mut Trace::new(0), move || probe.fail_accept(), || panic!("unexpected poll"), &pool, &AtomicBool::new(!fatal),
              &ConcurrentConfig { workers: 1, queue_capacity: 1, drain_timeout: Duration::from_secs(60) });
          if fatal { assert_eq!(result.unwrap_err().raw_os_error(), Some(24)); }
          else { assert!(result.is_ok()); }
@@ -258,7 +260,7 @@
                      let queue = pool.queue.lock().unwrap();
                      parking.store(true, Ordering::Release);
 -                    assert!(pool.next_locked(queue).is_none());
-+                    assert!(pool.next_locked(queue, &mut Trace::new(0, None)).is_none());
++                    assert!(pool.next_locked(queue, &mut Trace::new(0)).is_none());
                  });
                  wait_for_test_flag(&parking);
                  // The worker still owns the queue at its announcement. With
@@ -266,7 +268,21 @@
                  // `admit` must acquire it before the injected accept can run.
                  let mut calls = 0;
 -                let result = admit(|| {
-+                let result = admit(&mut Trace::new(0, None), || {
++                let result = admit(&mut Trace::new(0), || {
                      calls += 1;
                      Err(io::Error::from_raw_os_error(if calls == 1 { EPROTO } else { 24 }))
                  }, || panic!("unexpected poll"), &pool, &AtomicBool::new(false),
+--- a/proofs/Lib.antt
++++ b/proofs/Lib.antt
+@@ -16,3 +16,11 @@
+ pub server-poll_listener-poll-answer-requires-clause-buffer_1_form {𝓁} :
+     needs.server-poll_listener-poll-answer-requires-clause-buffer_1_form-goal {𝓁}
+ server-poll_listener-poll-answer-requires-clause-buffer_1_form _ = next_entry no_entries
++
++pub server-monotonic_ns-clock_gettime-requires-clause-buffer_2 {𝓁} :
++    needs.server-monotonic_ns-clock_gettime-requires-clause-buffer_2-goal {𝓁}
++server-monotonic_ns-clock_gettime-requires-clause-buffer_2 _ = refl
++
++pub server-monotonic_ns-clock_gettime-requires-clause-may_pass {𝓁} :
++    needs.server-monotonic_ns-clock_gettime-requires-clause-may_pass-goal {𝓁}
++server-monotonic_ns-clock_gettime-requires-clause-may_pass _ = refl

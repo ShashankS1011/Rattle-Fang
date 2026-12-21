@@ -267,7 +267,7 @@ def request_phase(client, port, workload, clients, per_client, batch, logs, phas
     with stdout.open("w") as out, (logs / f"{phase}.stderr.log").open("w") as err:
         before = cpu_snapshot(pid) if pid is not None else None
         if windows is not None:
-            start_ns = time.monotonic_ns()
+            start_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
         try:
             if listener is None:
                 completed = subprocess.run(command, stdout=out, stderr=err, env=env, timeout=CLIENT_TIMEOUT)
@@ -278,7 +278,7 @@ def request_phase(client, port, workload, clients, per_client, batch, logs, phas
                                            diagnostic["sampling"], listener["sampling"])
         finally:
             if windows is not None:
-                windows[phase] = [start_ns, time.monotonic_ns()]
+                windows[phase] = [start_ns, time.clock_gettime_ns(time.CLOCK_MONOTONIC)]
             after = cpu_snapshot(pid) if pid is not None else None
             if listener is not None:
                 listener["tcp_after"] = tcp_snapshot()
@@ -685,6 +685,8 @@ def accept_trace(path, window, queue_samples=()):
                 prev_kind, prev_ns, prev_id = kind, ns, seq
         if lane != len(TRACE_CAPS):
             raise ValueError(f"missing footer(s): {lane}/{len(TRACE_CAPS)}")
+        if "accepted" not in counts:
+            return unavailable("no timestamped accepted event in measurement window")
     except (ValueError, OSError) as error:
         return unavailable(str(error))
     return observed(dict(lanes=endings, admission_outcome=terminal, overflow=sum(e["overflow"] for e in endings),
