@@ -1,3 +1,5 @@
+mod chunk_data;
+
 use crate::{hex, ApplicationError, JsonError, JsonText, RequestError, BODY_LIMIT};
 
 pub(super) const LINE_LIMIT: usize = 2048;
@@ -517,8 +519,8 @@ impl Chunks {
     // True consumes the final LF, never a byte of the next message.
     pub(super) fn push(&mut self, b: u8, body: &mut Vec<u8>, limit: usize) -> Result<bool, ChunkError> {
         if let ChunkState::Data(left) = self.state {
-            body.push(b);
-            self.state = if left == 1 { ChunkState::DataCr } else { ChunkState::Data(left - 1) };
+            let Some(next) = chunk_data::consume(body, left, b) else { return Err(ChunkError::Malformed); };
+            self.state = if next == 0 { ChunkState::DataCr } else { ChunkState::Data(next) };
             return Ok(false);
         }
         if self.overhead == CHUNK_OVERHEAD_LIMIT { return Err(ChunkError::TooLarge); }
@@ -892,6 +894,18 @@ fn decode_chunks(wire: &[u8], limit: usize) -> Result<Option<Vec<u8>>, ChunkErro
         }
     }
     Ok(None)
+}
+
+#[test]
+fn chunk_data_byte_updates_body_and_remaining_together() {
+    let mut body = b"a".to_vec();
+    assert_eq!(chunk_data::consume(&mut body, 0, b'x'), None);
+    assert_eq!(body.as_slice(), b"a");
+    for (left, next) in [(1, 0), (2, 1), (usize::MAX, usize::MAX - 1)] {
+        let mut body = b"a".to_vec();
+        assert_eq!(chunk_data::consume(&mut body, left, b'x'), Some(next));
+        assert_eq!(body.as_slice(), b"ax");
+    }
 }
 
 #[test]

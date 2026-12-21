@@ -8,6 +8,7 @@ from std.List use List, ◌++◌
 from Prim.Native.Nat use ℕ, ◌+◌
 from native.List use drop, drop-drop, take, take-append-drop
 from Rattle.core.specs.Lemmas.Auto use auto
+pub from Rattle.core.specs.Lemmas.Auto use auto as protocol-chunk_data-consume-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as chunk_size-step-default_tactic
 pub from Rattle.core.specs.Lemmas.Auto use auto as content_length-step-default_tactic
 
