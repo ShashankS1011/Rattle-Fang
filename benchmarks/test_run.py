@@ -136,7 +136,8 @@ class DiagnosticTests(unittest.TestCase):
                     patch("run.listener_context", return_value={"identity": observed({"send_q": 128})}):
                 server = popen.return_value
                 server.wait.side_effect = waits
-                report = sample("fang", "json", 1, "new-tcp", 1, {"fang": binary}, output, {}, diagnostic)
+                report = sample("fang", "json", 1, "new-tcp", 1,
+                                {"fang": binary, "client": binary}, output, {}, diagnostic)
                 return report, server
 
     def test_sample_backlog_shutdown_paths_and_schema_gate(self):
@@ -186,7 +187,8 @@ class DiagnosticTests(unittest.TestCase):
                     patch("run.listener_context", return_value={"identity": observed({"send_q": 128})}):
                 server = popen.return_value
                 server.wait.return_value = 0
-                report = sample("fang", "json", 1, "new-tcp", 1, {"fang": binary}, output, {}, backlog)
+                report = sample("fang", "json", 1, "new-tcp", 1,
+                                {"fang": binary, "client": binary}, output, {}, backlog)
         self.assertEqual(report["status"], "failed")
         self.assertEqual(report["reason"], "measured workload failed")
         self.assertEqual(report["shutdown"], "clean")
@@ -201,7 +203,8 @@ class DiagnosticTests(unittest.TestCase):
             binary.write_bytes(b"x")
             with patch("run.subprocess.Popen", side_effect=OSError("cannot start")), \
                     patch("run.await_port", return_value=4096):
-                report = sample("fang", "json", 1, "new-tcp", 1, {"fang": binary}, output, {}, backlog)
+                report = sample("fang", "json", 1, "new-tcp", 1,
+                                {"fang": binary, "client": binary}, output, {}, backlog)
         self.assertEqual(report["status"], "failed")
         self.assertEqual(report["reason"], "cannot start")
         self.assertEqual(report["shutdown"], "not-started")
