@@ -167,6 +167,8 @@ Request one spends its read budget from accept, including any wait for a worker.
 
 When a persistent connection ends after any completed response write, Fang shuts down the write side and discards, without parsing, up to 64 KiB of unread socket data. If the final write completes after its deadline, the response is complete but the connection cannot be reused. Cancellation and failures while receiving a follow-up also take this close path. Discard stops at peer EOF, a read failure, or a total budget of 100 ms (less if the idle timeout is shorter). This gives a peer a chance to receive the final response and FIN without leaving a serial server indefinitely draining input; it does not guarantee delivery after a transport failure or an unbounded pipeline. On a concurrent server the acceptor discards the data, so no worker waits. These answered connections use only free slots: a new connection takes the place of the oldest one.
 
+A request with a `close` token in `Connection` is the last one that its client sends. After a complete buffered response to it, either server closes the socket at once unless more bytes have already arrived. Closing with unread bytes would reset the connection and could discard the response.
+
 ### Response metadata
 
 Fang emits fields in insertion order. Across all helpers, metadata is limited to 32 lines and 8,192 bytes, counting each `name: value` and CRLF but not the status line or framing. Failed additions leave the response unchanged.
