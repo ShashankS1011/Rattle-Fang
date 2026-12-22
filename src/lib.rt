@@ -156,7 +156,7 @@ fn exchange_bounded<F: Fn() -> bool>(mut stream: TcpStream, start: Instant, serv
     let mut result = Some(());
     for index in 0..max_requests {
         match exchange_message(&mut stream, &mut input, start, service, config, index != 0,
-            index + 1 < max_requests, &may_continue) {
+            index + 1 < max_requests, &may_continue, &|| index == 0 || may_continue()) {
             Some(Next::Request) => wrote = true,
             Some(Next::Close) => return result,
             Some(Next::StagedClose) => { wrote = true; break; }
@@ -175,8 +175,11 @@ enum Next {
     StagedClose,
 }
 
-fn exchange_message<F: Fn() -> bool>(stream: &mut TcpStream, input: &mut Input, mut start: Instant,
-    service: &Service, config: &ServerConfig, followup: bool, below_cap: bool, may_continue: &F) -> Option<Next> {
+/// `may_continue` allows another request after this one. `may_dispatch` allows this
+/// one to go on while its bytes arrive.
+fn exchange_message<F: Fn() -> bool, G: Fn() -> bool>(stream: &mut TcpStream, input: &mut Input, mut start: Instant,
+    service: &Service, config: &ServerConfig, followup: bool, below_cap: bool, may_continue: &F,
+    may_dispatch: &G) -> Option<Next> {
     if followup {
         if !may_continue() { return None; }
         if input.next == input.end {
@@ -188,9 +191,9 @@ fn exchange_message<F: Fn() -> bool>(stream: &mut TcpStream, input: &mut Input, 
         start = Instant::try_now().ok()?;
     }
     let decision = read_request(stream, input, start, !matches!(service, Service::Fixed), config,
-        || !followup || may_continue())?;
+        || may_dispatch())?;
     remaining(start, config.read_timeout, config.idle_timeout)?;
-    if followup && !may_continue() { return None; }
+    if !may_dispatch() { return None; }
     match response_wire(decision, service, config.response_body_limit, || below_cap && may_continue())? {
         Wire::Buffered(wire, next) => {
             let write_start = Instant::try_now().ok()?;
@@ -389,7 +392,7 @@ fn only_a_silent_client_that_announced_its_last_request_is_closed_at_once() {
                 let mut writer = &client;
                 if has_late_bytes { writer.write_all(b"GET ").unwrap(); }
                 true
-            }).unwrap();
+            }, &|| true).unwrap();
         assert_eq!(matches!(next, Next::Close), expected);
         assert_eq!(matches!(next, Next::StagedClose), !expected);
     }
@@ -675,8 +678,9 @@ fn check_cancelled_refill(seed: &[u8], suffix: &[u8]) {
         Route::new(b"GET", b"/never", |_| panic!("dispatched after cancellation")).unwrap(),
         Route::new(b"POST", b"/never", |_| panic!("dispatched after cancellation")).unwrap(),
     ];
+    let may_continue = || !entered.swap(true, Ordering::AcqRel);
     let result = exchange_message(&mut stream, &mut input, Instant::now(), &Service::Exact(&routes, &[]),
-        &config, true, true, &|| !entered.swap(true, Ordering::AcqRel));
+        &config, true, true, &may_continue, &may_continue);
     assert!(result.is_none());
     assert_eq!(input.next, seed.len());
     // A missing gate consumes the suffix even if the pre-dispatch gate
