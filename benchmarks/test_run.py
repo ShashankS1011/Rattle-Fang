@@ -7,9 +7,10 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 from run import (SERVER_TIMEOUT, accept_cases, accept_measurement_covered, accept_overhead, accept_samples_passed,
-                 accept_trace, backlog_cases, binary_identity, calibrate_send_q, diagnostic_cases, listener_cases,
-                 listener_context, main, observe_client, observed, queue_row, run_matrix_cases, sample,
-                 shutdown_classification, tcp_snapshot, trace_overhead, unavailable, verify_backlog)
+                 accept_trace, backlog_cases, binary_identity, calibrate_send_q, connection_tracking, context_switches,
+                 diagnostic_cases, latency_cases, latency_comparisons, listener_cases, listener_context, main,
+                 observe_client, observed, queue_row, run_matrix_cases, sample, shutdown_classification, tcp_snapshot,
+                 trace_overhead, unavailable, verify_backlog)
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -401,6 +402,117 @@ class AcceptTests(unittest.TestCase):
             self.assertIsNone(row["server_trace"]["value"])
             self.assertIsNone(row["measurement"])
             self.assertEqual(row["phase_windows_monotonic_ns"], {})
+
+
+def latency_row(arm, repetition, rps=1000.0, p99=1.0, status="passed", clients=16, cpu_ticks=50):
+    failed = status != "passed"
+    return dict(
+        framework=arm, workload="json", clients=clients, mode="new-tcp", repetition=repetition, status=status,
+        reason="measured workload failed" if failed else None, logs=f"{arm}-{repetition}",
+        server_peak_rss_bytes=observed(4 * 2**20),
+        measurement=dict(
+            successes=1000, errors=2 if failed else 0, unattempted=3 if failed else 0,
+            requests_ge_100ms=1, requests_ge_1s=0, requests_per_second=None if failed else rps,
+            latency_ms=None if failed else dict(p50=0.5, p95=0.8, p99=p99),
+            server_cpu_window=dict(delta_ticks=cpu_ticks, ticks_per_second=100),
+            server_context_switches=dict(before=observed(500), after=observed(2500)),
+            client_cpu=dict(seconds=0.25)))
+
+
+class LatencyTests(unittest.TestCase):
+    def test_each_arm_holds_each_position_equally_often(self):
+        arms = ("fang", "a" * 40, "gin")
+        cases = list(latency_cases(arms))
+        positions, cells = {}, set()
+        for start in range(0, len(cases), len(arms)):
+            block = cases[start:start + len(arms)]
+            self.assertEqual(len({case[1:5] for case in block}), 1)
+            self.assertEqual({case[0] for case in block}, set(arms))
+            for position, (arm, workload, clients, mode, _, config) in enumerate(block):
+                self.assertEqual(config["requests"] % clients, 0)
+                self.assertFalse(config["trace"])
+                cells.add((workload, clients, mode))
+                positions.setdefault((arm, workload, clients, mode), []).append(position)
+        self.assertEqual(len(cells), 16)
+        self.assertEqual(len(positions), 48)
+        self.assertTrue(all(sorted(seen) == [0, 0, 1, 1, 2, 2] for seen in positions.values()))
+
+    def test_context_switches_cover_every_thread(self):
+        with tempfile.TemporaryDirectory() as temp:
+            proc = Path(temp)
+            for thread, counts in ((42, (5, 7)), (43, (11, 0))):
+                task = proc / "42/task" / str(thread)
+                task.mkdir(parents=True)
+                (task / "status").write_text("Name:\tfang\nvoluntary_ctxt_switches:\t{}\n"
+                                             "nonvoluntary_ctxt_switches:\t{}\n".format(*counts))
+            self.assertEqual(context_switches(42, proc)["value"], 23)
+            self.assertIn("reason", context_switches(41, proc))
+            (task / "status").write_text("voluntary_ctxt_switches:\tunknown\n")
+            self.assertIn("reason", context_switches(42, proc))
+
+    def test_connection_tracking_reports_unreadable_counters(self):
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "nf_conntrack_count").write_text("12\n")
+            tracking = connection_tracking(Path(temp))
+        self.assertEqual(tracking["nf_conntrack_count"], observed(12))
+        self.assertIn("reason", tracking["nf_conntrack_max"])
+
+    def test_comparison_pairs_repetitions_and_keeps_failures(self):
+        rows = [latency_row("base", rep, rps, p99) for rep, rps, p99 in
+                ((1, 1000.0, 10.0), (2, 2000.0, 20.0), (3, 1000.0, 40.0), (5, 1000.0, 1.0))]
+        rows += [latency_row("fang", rep, rps, p99) for rep, rps, p99 in
+                 ((1, 1100.0, 5.0), (2, 2000.0, 15.0), (3, 900.0, 20.0))]
+        rows.append(latency_row("fang", 4, status="failed"))
+        base, fang = latency_comparisons(rows, "base")
+        self.assertIsNone(base["change_percent"])
+        self.assertEqual((fang["samples"], fang["passed"], fang["errors"], fang["requests_ge_100ms"]), (4, 3, 5, 4))
+        self.assertEqual(fang["values"]["p99_ms"], dict(median=15.0, minimum=5.0, maximum=20.0))
+        self.assertEqual(fang["change_percent"]["p99_ms"], dict(median=-50.0, minimum=-50.0, maximum=-25.0))
+        change = fang["change_percent"]["requests_per_second"]
+        for name, percent in (("median", 0), ("minimum", -10), ("maximum", 10)):
+            self.assertAlmostEqual(change[name], percent)
+        self.assertAlmostEqual(fang["values"]["server_cpu_us_per_request"]["median"], 500)
+        self.assertAlmostEqual(fang["values"]["client_cpu_us_per_request"]["median"], 250)
+        self.assertAlmostEqual(fang["values"]["server_switches_per_request"]["median"], 2)
+
+    def test_comparison_reports_missing_metrics_and_reference(self):
+        rows = [latency_row("fang", 1, cpu_ticks=None), latency_row("gin", 1, status="failed")]
+        fang, gin = latency_comparisons(rows, "gin")
+        self.assertIsNone(fang["values"]["server_cpu_us_per_request"])
+        self.assertIsNone(fang["change_percent"]["p99_ms"])
+        self.assertEqual((gin["passed"], gin["values"]), (0, {}))
+
+    def test_matrix_completes_after_a_failed_sample(self):
+        revision, seen = "b" * 40, []
+
+        def fake_sample(framework, workload, clients, mode, repetition, *_):
+            seen.append(framework)
+            return dict(latency_row(framework, repetition, status="failed" if len(seen) == 1 else "passed",
+                                    clients=clients), workload=workload, mode=mode)
+
+        with tempfile.TemporaryDirectory() as temp, \
+                patch("run.metadata", return_value={"fang_commit": "test", "cpu_model": "test"}), \
+                patch("run.binary_identity", return_value={}), \
+                patch("run.sample", side_effect=fake_sample), \
+                patch.object(sys, "argv", ["run.py", "--matrix", "latency", "--revision", revision,
+                                           "--bin-dir", temp, "--output", temp]):
+            status = main()
+            result = json.loads((Path(temp) / "latency-results.json").read_text())
+            text = (Path(temp) / "summary.md").read_text()
+        self.assertEqual((status, result["status"], result["reference"]), (1, "failed", revision))
+        self.assertEqual(set(result["metadata"]["connection_tracking"]), {"before", "after"})
+        self.assertEqual(seen[:3], ["fang", revision, "gin"])
+        self.assertEqual(len(result["samples"]), 288)
+        self.assertEqual(len(result["comparisons"]), 48)
+        self.assertIn("| plaintext | keep-alive | 16 | fang | 5/6 | 1,000 | 0.500 | 0.80 | 1.00 (1.00 to 1.00) "
+                      "| 6 | 0 | 5 | 500.0 | 2.00 | 4.0 |", text)
+        self.assertIn("| json | new-tcp | 1024 | gin | +0.0 (+0.0 to +0.0) |", text)
+
+    def test_revision_requires_the_latency_matrix(self):
+        with patch.object(sys, "argv", ["run.py", "--matrix", "routine", "--revision", "c" * 40,
+                                        "--bin-dir", "unused", "--output", "unused"]), \
+                patch("sys.stderr"), self.assertRaises(SystemExit):
+            main()
 
 
 class ListenerTests(unittest.TestCase):
