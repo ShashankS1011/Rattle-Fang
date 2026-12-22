@@ -3,13 +3,13 @@
 //! A connection that waits for a request holds a slot, not a worker. When bytes
 //! or a close arrive, the shared readiness set reports it to one worker.
 
-use crate::readiness::{self, Readiness, BELL};
-use crate::server::ServerConfig;
+use crate::readiness::{self, Readiness, BELL, LISTENER};
+use crate::server::{retry_accept, ServerConfig};
 use crate::{close_budget, discard_unread, exchange_message, Input, Next, Service, CLOSE_DRAIN_BYTES};
 use std::collections::VecDeque;
 use std::io;
 use std::mem;
-use std::net::{Shutdown, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -60,6 +60,7 @@ struct Room {
 
 pub(super) struct Pool<'a> {
     readiness: Readiness,
+    listener: Mutex<Option<TcpListener>>,
     /// Held while the listener is released. Then the end of the drain, or None after a failure.
     gate: Mutex<Option<Instant>>,
     /// False once admission ends.
@@ -79,16 +80,19 @@ pub(super) struct Pool<'a> {
 }
 
 impl<'a> Pool<'a> {
-    pub(super) fn new(capacity: usize, service: Service<'a>, config: &'a ServerConfig, stop: &'a AtomicBool,
-        max_requests: usize) -> io::Result<Self> {
+    pub(super) fn new(listener: TcpListener, capacity: usize, service: Service<'a>, config: &'a ServerConfig,
+        stop: &'a AtomicBool, max_requests: usize) -> io::Result<Self> {
         let mut slots = Vec::with_capacity(capacity);
         let mut free = Vec::with_capacity(capacity);
         for index in 0..capacity {
             slots.push(Mutex::new(Slot { turn: 0, parked: None }));
             free.push(index);
         }
+        let readiness = Readiness::new()?;
+        readiness.add(listener.as_raw_fd(), LISTENER)?;
         Ok(Self {
-            readiness: Readiness::new()?,
+            readiness,
+            listener: Mutex::new(Some(listener)),
             gate: Mutex::new(None),
             open: AtomicBool::new(true),
             closed: AtomicBool::new(false),
@@ -113,6 +117,7 @@ impl<'a> Pool<'a> {
     pub(super) fn step(&self, input: &mut Input) -> bool {
         match self.readiness.wait() {
             Ok(Some(BELL)) => return false,
+            Ok(Some(LISTENER)) => self.welcome(input),
             Ok(Some(token)) => {
                 let claimed = self.claim(token);
                 if let Some(lease) = claimed { self.serve(lease, input); }
@@ -126,18 +131,61 @@ impl<'a> Pool<'a> {
         true
     }
 
-    /// Take a connection from the acceptor. Without a free slot it closes here, unparsed.
-    pub(super) fn admit(&self, stream: TcpStream, now: Instant) {
+    /// Accept one connection and serve it here, while another worker may accept the next one.
+    fn welcome(&self, input: &mut Input) {
+        let accepted = {
+            let guard = self.listener.lock().unwrap();
+            let Some(listener) = &*guard else { return };
+            if !self.may_continue() { return; }
+            let accepted = listener.accept();
+            let is_fatal = match &accepted {
+                Ok(_) => false,
+                Err(error) => error.kind() != io::ErrorKind::WouldBlock && !retry_accept(error),
+            };
+            if !is_fatal { let _ = self.readiness.arm(listener.as_raw_fd(), LISTENER); }
+            accepted
+        };
+        match accepted {
+            Ok((stream, _)) => {
+                let Ok(now) = Instant::try_now() else { return };
+                let seated = self.seat(stream, now);
+                if let Some(lease) = seated { self.serve(lease, input); }
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock || retry_accept(&error) => (),
+            Err(error) => *self.failure.lock().unwrap() = Some(error),
+        }
+    }
+
+    /// Accept what waits while every worker is busy.
+    pub(super) fn accept_waiting(&self) -> io::Result<()> {
+        let guard = self.listener.lock().unwrap();
+        let Some(listener) = &*guard else { return Ok(()) };
+        while !self.stop.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let seated = self.seat(stream, Instant::try_now()?);
+                    if let Some(lease) = seated { self.park(lease); }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if retry_accept(&error) => (),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Give an accepted connection a slot. Without a free one it closes here, unparsed.
+    fn seat(&self, stream: TcpStream, now: Instant) -> Option<Lease> {
         let taken = self.take_slot();
-        let Some((index, evicted)) = taken else { return };
+        let (index, evicted) = taken?;
         drop(evicted);
         let turn = self.slots[index].lock().unwrap().turn;
         self.waiting.fetch_add(1, Ordering::AcqRel);
-        self.park(Lease {
+        Some(Lease {
             index,
             turn,
             connection: Connection { stream, since: now, started: false, served: 0, registered: false },
-        });
+        })
     }
 
     /// A free slot, and the answered connection that gives way to its new owner.
@@ -273,15 +321,14 @@ impl<'a> Pool<'a> {
             &mut [0; 1024], || Instant::try_now().ok());
     }
 
-    /// Release the listener that `accept` owns. No accepted connection starts
+    /// Release the listener. No accepted connection starts
     /// meanwhile, and none starts at all after a failure.
-    pub(super) fn end_admission<F>(&self, accept: F, outcome: io::Result<()>, drain_timeout: Duration)
-        -> io::Result<Instant> {
+    pub(super) fn end_admission(&self, outcome: io::Result<()>, drain_timeout: Duration) -> io::Result<Instant> {
         let mut gate = self.gate.lock().unwrap();
         self.open.store(false, Ordering::Release);
         let deadline = outcome.and_then(|_| Instant::try_now()?.checked_add(drain_timeout)
             .ok_or(io::ErrorKind::InvalidInput.into()));
-        drop(accept);
+        *self.listener.lock().unwrap() = None;
         if let Ok(end) = &deadline { *gate = Some(*end); }
         deadline
     }

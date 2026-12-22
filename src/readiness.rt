@@ -19,6 +19,8 @@ const INTERRUPTED: isize = -4;
 
 /// Reported to every current and later waiter after `ring`.
 pub(super) const BELL: u64 = 0xffff_ffff_ffff_fffe;
+/// Reported when a connection waits to be accepted.
+pub(super) const LISTENER: u64 = 0xffff_ffff_ffff_fffd;
 
 /// Descriptors that report readability to one waiter at a time.
 ///
