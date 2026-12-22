@@ -25,7 +25,7 @@ fn main() -> io::Result<()> {
     }
     let server = Server::bind_with_keep_alive("127.0.0.1:0", config, 100)?;
     let port = server.local_addr()?.port();
-    let limits = ConcurrentConfig { workers: 16, queue_capacity: 1024, drain_timeout: Duration::ZERO };
+    let limits = ConcurrentConfig { workers: 4, queue_capacity: 1024, drain_timeout: Duration::ZERO };
     let stop = AtomicBool::new(false);
     thread::scope(|scope| -> io::Result<()> {
         let control = scope.spawn(|| {
