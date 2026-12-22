@@ -159,6 +159,40 @@ Gin is the requested comparison target and adds no dependency to Fang itself. Th
 - **Executable size:** file size in bytes as built, without extra stripping; it reflects compiler, runtime, dependencies, and file-format differences.
 - **Missing metrics:** JSON `null` with a status or reason, not a measured zero. Short samples are particularly sensitive to scheduler timing and CPU tick resolution.
 
+## Worked example: Reading latency and throughput together
+
+This worked example uses illustrative data to show how throughput, client count, P99 latency, and dial time interact during benchmark evaluation.
+
+### Illustrative benchmark metrics
+
+Consider two test runs executed over a short 4,096-request measurement window:
+
+| Case | Payload | Mode | Clients | Requests/sec | P50 (ms) | P99 (ms) | Dial time (ms) | Retries |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **A (Keep-alive)** | Plaintext | Keep-alive | 16 | 76,495 | 0.05 | 1.86 | 0.20 | 0 |
+| **B (New TCP)** | Plaintext | New TCP | 256 | 3,808 | 2.19 | 528.59 | 1,000.00 | 1 |
+
+### Key metric definitions
+
+1. **Requests per second (Throughput)**: Total successful requests divided by total wall-clock execution time of the measurement phase.
+2. **Client count**: Number of concurrent client connections opened simultaneously. Higher client counts increase concurrency and queue pressure.
+3. **P99 Latency**: The 99th percentile request duration. 99% of requests completed in or under this time; 1% took longer.
+4. **Dial time**: Time spent establishing the initial TCP socket connection (SYN/SYN-ACK handshake), including any listen queue delays or kernel retransmit timeouts.
+
+### Connection delay in short runs
+
+In a short benchmark run (e.g. 4,096 requests), a single delayed connection has a disproportionate impact on aggregate metrics:
+
+- If 1 out of 256 client connections experiences a dropped SYN packet due to a full listen queue, the Linux kernel waits for a 1-second SYN retransmit timeout (`1,000 ms`).
+- Because total measurement time finishes only after all clients complete, that single 1-second connection delay extends the overall run duration, causing calculated requests per second to drop dramatically (e.g. from 38,000 req/s down to 3,808 req/s).
+- Similarly, that single delayed connection inflates the P99 latency metric to ~528 ms, even though 95% of requests (P95) finished in under 5 ms.
+
+### Reading keep-alive vs. new TCP separately
+
+- **Keep-alive mode**: Measures HTTP request handling and response serialization over pre-established persistent connections. Dial time is incurred once at connection startup and excluded from request latency.
+- **New TCP mode**: Measures combined connection setup overhead (socket allocation, TCP handshake, listen queue admission, and connection tear-down) along with request processing for every single request.
+- Because TCP socket creation is bounded by kernel queue capacities and socket reuse timeouts (`TIME_WAIT`), keep-alive and new TCP benchmarks evaluate completely different system subsystems and must be read separately.
+
 ## Reproduce on hosted Linux
 
 The workflow runs the routine matrix on `master` pushes that match its path filter. Pull requests follow the [benchmark policy](#when-to-run-benchmarks). To rerun both modes at all five client counts on an authorized branch with the workflow available, dispatch:
