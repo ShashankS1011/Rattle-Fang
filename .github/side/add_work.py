@@ -1,4 +1,4 @@
-"""Give the benchmark server a `--sleep-us=N` option for its plaintext handler."""
+"""Give the benchmark server a `--work=N` option: its plaintext handler first computes N rounds."""
 
 import sys
 from pathlib import Path
@@ -8,17 +8,18 @@ source = path.read_text()
 for old, new in (
     ("""    let mut app = App::new();
     app.get(b"/plaintext", |_, _| Response::text("Hello, World!"))?;
-""", """    let mut micros = 0u64;
+""", """    let mut rounds = 0u64;
     let mut options = std::env::args();
     let _ = options.next_bytes();
     if let Some(option) = options.next_bytes() {
         for digit in option {
-            if *digit >= b'0' && *digit <= b'9' { micros = micros * 10 + u64::from(*digit - b'0'); }
+            if *digit >= b'0' && *digit <= b'9' { rounds = rounds * 10 + u64::from(*digit - b'0'); }
         }
     }
     let mut app = App::new();
     app.get(b"/plaintext", move |_, _| {
-        if micros != 0 { thread::sleep(Duration::from_micros(micros)); }
+        let mut mixed = 1u64;
+        for round in 0..rounds { mixed = std::hint::black_box(mixed.wrapping_mul(31).wrapping_add(round)); }
         Response::text("Hello, World!")
     })?;
 """),

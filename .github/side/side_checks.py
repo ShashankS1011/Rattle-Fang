@@ -1,7 +1,7 @@
-"""Side checks for the scheduling prototypes: idle peers, and handlers that block.
+"""Side checks for the scheduler: handlers that compute, and the tail of new connections.
 
 Arguments: the request generator, then one server executable per revision. Every
-server accepts `--sleep-us=N`, which makes the plaintext handler sleep that long.
+server accepts `--work=N`, which makes the plaintext handler compute N rounds.
 """
 
 import json
@@ -12,7 +12,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from idle_peers import load, result, run  # noqa: E402
+from idle_peers import cpu_ns, result  # noqa: E402
 
 
 def switches(pid):
@@ -23,9 +23,18 @@ def switches(pid):
     return total
 
 
-def blocking(server_path, client, sleep_us, clients, total):
+def measure(server_path, client, rounds, clients, total, batch, pinned, gogc):
+    environment = dict(os.environ, GOGC=gogc)
+    prefix = ["taskset", "-c", "0-2"] if pinned else []
+    client_prefix = ["taskset", "-c", "3"] if pinned else []
+
+    def load(count):
+        return result(subprocess.Popen(
+            [*client_prefix, client, "-port", str(port), "-clients", str(clients), "-requests", str(count // clients),
+             "-batch", str(batch)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=environment))
+
     with tempfile.TemporaryFile("w+") as out:
-        server = subprocess.Popen([server_path, f"--sleep-us={sleep_us}"], stdin=subprocess.PIPE, stdout=out)
+        server = subprocess.Popen([*prefix, server_path, f"--work={rounds}"], stdin=subprocess.PIPE, stdout=out)
         try:
             while True:
                 out.seek(0)
@@ -36,10 +45,12 @@ def blocking(server_path, client, sleep_us, clients, total):
                     raise RuntimeError(f"server ended with {server.returncode}")
                 time.sleep(0.02)
             port = int(line.split()[1])
-            result(load(client, port, clients, clients * 4))
-            before = switches(server.pid)
-            report = result(load(client, port, clients, total))
-            report["switches_per_request"] = round((switches(server.pid) - before) / max(1, report["requests"]), 2)
+            load(clients * 4)
+            changed, used = switches(server.pid), cpu_ns(server.pid)
+            report = load(total)
+            count = max(1, report["requests"])
+            report["switches_per_request"] = round((switches(server.pid) - changed) / count, 2)
+            report["cpu_us_per_request"] = round((cpu_ns(server.pid) - used) / count / 1e3, 1)
             return report
         finally:
             server.stdin.close()
@@ -48,12 +59,13 @@ def blocking(server_path, client, sleep_us, clients, total):
 
 if __name__ == "__main__":
     client, servers = sys.argv[1], sys.argv[2:]
-    for repetition in range(1, 4):
-        order = servers if repetition % 2 else servers[::-1]
-        for path in order:
-            name = os.path.basename(path)[:12]
-            for sleep_us, clients, total in ((200, 64, 32768), (1000, 64, 32768), (1000, 256, 32768), (10000, 256, 8192)):
-                print(json.dumps(dict(check="blocking", server=name, repetition=repetition, sleep_us=sleep_us, clients=clients,
-                                      **blocking(path, client, sleep_us, clients, total))), flush=True)
-            for idle in (0, 64, 1000):
-                print(json.dumps(dict(check="idle", server=name, repetition=repetition, **run(path, client, idle))), flush=True)
+    cases = [("computing", rounds, clients, 32768, 16, pinned, "100")
+             for pinned in (True, False) for rounds in (10000, 30000) for clients in (16, 64, 256)]
+    cases += [("new-tcp", 0, clients, 65536, 1, False, gogc) for clients in (256, 1024) for gogc in ("100", "off")]
+    for repetition in range(5):
+        order = servers[repetition % len(servers):] + servers[:repetition % len(servers)]
+        for check, rounds, clients, total, batch, pinned, gogc in cases:
+            for path in order:
+                print(json.dumps(dict(check=check, server=os.path.basename(path)[:12], repetition=repetition, rounds=rounds,
+                                      clients=clients, pinned=pinned, gogc=gogc,
+                                      **measure(path, client, rounds, clients, total, batch, pinned, gogc))), flush=True)

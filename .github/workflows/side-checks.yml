@@ -15,10 +15,9 @@ jobs:
       GOTOOLCHAIN: local
       CGO_ENABLED: '0'
       REVISIONS: >-
-        c41e79bbd6dd674c1f5f5c2318f8025a41c1af80
-        f9d18bd9dd296cbd8b5f2853f21228fab2a8719b
-        1edba9d5772219caffd18caf46559efd7426cdfe
-        7f5e9690d69b8cdd129c9c05c55e3e6546a8945e
+        93539ba193f339ad95dfff821e5041c094ede824
+        22277725c653ba4b4ef4ea836192ffa8193a21ee
+        82b2ccdbe4e02fbc8530c3de242d290cbc5409aa
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -40,7 +39,7 @@ jobs:
           key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('.bazelversion') }}
       - name: Let Bazel reuse the restored proofs
         run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
-      - name: Build the servers with an optional sleep in the plaintext handler
+      - name: Build the servers with optional work in the plaintext handler
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           go build -trimpath -o "$RUNNER_TEMP/client" benchmarks/client/main.go
@@ -50,7 +49,7 @@ jobs:
           for revision in "${revisions[@]}"; do
             git fetch --depth=1 origin "$revision"
             git -C "$tree" checkout --force --detach "$revision"
-            python3 -I .github/side/add_sleep.py "$tree/benchmarks/fang_server.rt"
+            python3 -I .github/side/add_work.py "$tree/benchmarks/fang_server.rt"
             (
               cd "$tree/benchmarks"
               bazel --batch build --override_module="rattle=$RATTLE_WORKSPACE" \
