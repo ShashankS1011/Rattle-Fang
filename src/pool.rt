@@ -560,7 +560,8 @@ fn a_followup_that_arrives_in_time_waits_for_one_more_read_timeout() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let config = ServerConfig::default();
     let stop = AtomicBool::new(false);
-    let pool = Pool::new(1, Service::Exact(&[], &[]), &config, &stop, 3).unwrap();
+    let routes: [crate::Route; 0] = [];
+    let pool = Pool::new(1, Service::Exact(&routes, &[]), &config, &stop, 3).unwrap();
     for arrives in [false, true] {
         let (mut client, since) = answered(&pool, &listener);
         let mut limit = config.idle_timeout;
@@ -584,9 +585,10 @@ fn a_stop_ends_only_the_followups_that_have_not_arrived() {
     use std::net::TcpListener;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let config = ServerConfig::default();
+    let routes: [crate::Route; 0] = [];
     for arrives in [false, true] {
         let stop = AtomicBool::new(false);
-        let pool = Pool::new(1, Service::Exact(&[], &[]), &config, &stop, 3).unwrap();
+        let pool = Pool::new(1, Service::Exact(&routes, &[]), &config, &stop, 3).unwrap();
         let (mut client, since) = answered(&pool, &listener);
         if arrives {
             client.write_all(KEPT_REQUEST).unwrap();
