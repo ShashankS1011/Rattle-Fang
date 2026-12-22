@@ -119,6 +119,35 @@ Two causes explain the highest P99 values:
 - **Keep-alive with more clients than workers:** a worker stays with one connection for all of its 16 requests. The last connections in the queue wait for `clients / 64 - 1` turns of 64 × 16 requests. At the measured throughput, that is 17 ms with 256 clients and 90 ms with 1,024.
 - **New TCP with 256 or more clients:** the listen queue overflows, the kernel drops the SYN, and the client sends it again after one second. In 53 of the 57 Fang samples with requests of 1 s or more, their number equals the number of SYN retransmits. In the other 4, some requests needed more than one retry. Gin has no such request and no SYN retransmit.
 
+### Shared readiness
+
+Runs [50954466627](https://github.com/hvckfy/Rattle-Fang/actions/runs/50954466627) and [50954473325](https://github.com/hvckfy/Rattle-Fang/actions/runs/50954473325) compare the [shared readiness scheduler](DESIGN.md#bounded-concurrent-server) at [`0733c60`](https://github.com/hvckfy/Rattle-Fang/commit/0733c60c93a29e657d189bc4b760fb5cfcbb179f) with [`aa135b5`](https://github.com/hvckfy/Rattle-Fang/commit/aa135b5c4d1a8fc29c7fa94b5d5c1fe89257ed62), which gives each connection a worker. The same job repeats the comparison with a listen backlog of 4,096 on both sides. The runners had an Intel Xeon 6973P-C and an AMD EPYC 9V45. All 1,152 samples passed with zero errors. P99 values are medians of 12 samples, changes are medians of 12 paired changes, and requests of 1 s or more are totals.
+
+| Mode | Clients | Payload | P99 ms, backlog 128 | Change | Req/s change | Requests ≥1 s | P99 ms, backlog 4,096 | Change | Req/s change |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Keep-alive | 16 | Plaintext | 1.01 → 0.52 | -49% | +8% | 0 → 0 | 1.04 → 0.51 | -53% | +12% |
+| Keep-alive | 16 | Static JSON | 1.03 → 0.52 | -50% | +11% | 0 → 0 | 1.02 → 0.49 | -51% | +8% |
+| Keep-alive | 64 | Plaintext | 4.84 → 1.83 | -62% | +27% | 0 → 0 | 5.08 → 1.79 | -64% | +33% |
+| Keep-alive | 64 | Static JSON | 4.79 → 1.74 | -63% | +29% | 0 → 0 | 4.87 → 1.71 | -63% | +27% |
+| Keep-alive | 256 | Plaintext | 25.90 → 5.75 | -76% | +25% | 19 → 0 | 25.38 → 6.13 | -76% | +23% |
+| Keep-alive | 256 | Static JSON | 26.06 → 5.97 | -78% | +23% | 47 → 0 | 25.88 → 6.06 | -77% | +20% |
+| Keep-alive | 1,024 | Plaintext | 111.70 → 26.87 | -75% | -13% | 108 → 832 | 117.21 → 25.16 | -78% | +19% |
+| Keep-alive | 1,024 | Static JSON | 113.85 → 23.74 | -79% | -31% | 62 → 434 | 114.50 → 25.54 | -79% | +18% |
+| New TCP | 16 | Plaintext | 2.48 → 1.31 | -46% | +33% | 0 → 0 | 2.47 → 1.27 | -47% | +34% |
+| New TCP | 16 | Static JSON | 2.33 → 1.21 | -51% | +36% | 0 → 0 | 2.43 → 1.21 | -51% | +34% |
+| New TCP | 64 | Plaintext | 6.44 → 4.44 | -31% | +31% | 0 → 0 | 6.48 → 4.39 | -32% | +31% |
+| New TCP | 64 | Static JSON | 6.28 → 4.26 | -32% | +29% | 0 → 0 | 6.24 → 4.25 | -32% | +32% |
+| New TCP | 256 | Plaintext | 9.88 → 11.18 | +13% | +13% | 1,521 → 1,521 | 11.77 → 20.80 | +74% | +13% |
+| New TCP | 256 | Static JSON | 9.73 → 11.02 | +11% | +11% | 1,523 → 1,523 | 11.62 → 20.06 | +71% | +17% |
+| New TCP | 1,024 | Plaintext | 625.14 → 1,056.66 | +191% | -22% | 12,200 → 21,163 | 33.25 → 65.94 | +103% | +17% |
+| New TCP | 1,024 | Static JSON | 1,047.27 → 1,047.17 | +1% | +2% | 16,395 → 20,437 | 31.75 → 65.92 | +109% | +16% |
+
+- **Keep-alive:** P99 falls by 49% to 79% in every cell. P50 rises, with 256 clients from 0.06 to about 1.1 ms, because requests wait evenly instead of behind a few favored connections.
+- **New TCP with 16 and 64 clients:** P99 falls by 31% to 51%, and throughput rises by 29% to 36%.
+- **New TCP with 256 and 1,024 clients:** at the same backlog of 4,096, P99 rises by 71% to 109%, although P50 falls and throughput rises. The P99 of Gin is also higher than that of the reference with 256 clients. The cause is not established.
+- **Default backlog of 128:** the listen queue still overflows, and with 1,024 clients more requests take 1 s or more than before. In keep-alive mode this also lowers the median throughput. No sample with a backlog of 4,096 has such a request.
+- **CPU:** the median server time per request falls by 20% to 51%.
+
 ## Workload
 
 - Both [Fang](../benchmarks/fang_server.rt) and [Gin](../benchmarks/gin/main.go) register the two endpoints below with no middleware or access logging. Each request is bodyless HTTP/1.1 and expects `200`, without compression or TLS.
