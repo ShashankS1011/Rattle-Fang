@@ -1,6 +1,62 @@
 # Serve a health endpoint
 
-Start with the [README application](../README.md#quick-start). Its `get` handler returns UTF-8 text with a trailing newline; `run()` listens on IPv4 loopback port 8080 until the process exits or the server loop fails. The application serves connections one at a time. An idle persistent client can occupy the server until its idle timeout. For bounded concurrent serving and cooperative shutdown, use `app.run_concurrent_on(address, &stop, limits)`. For serial serving with a stop flag, bind a `Server` yourself and pass `app.into_router()?` to `run_with_router`.
+Start with the [README application](../README.md#quick-start). Its `get` handler returns UTF-8 text with a trailing newline; `run()` listens on IPv4 loopback port 8080 until the process exits or the server loop fails. For bounded concurrent serving and cooperative shutdown, use `app.run_concurrent_on(address, &stop, limits)`.
+
+## Serial vs. concurrent App startup
+
+Fang provides two application entry points for starting the HTTP server:
+
+### Serial startup (`app.run()`)
+
+The [app example](../tests/consumer/app_example.rt) initializes a serial server:
+
+```rust
+use fang::{App, Response};
+use std::io;
+
+fn main() -> io::Result<()> {
+    let mut app = App::new();
+    app.get(b"/healthz", |_, _| Response::text("ready\n"))?;
+    app.run()
+}
+```
+
+Serial startup listens on IPv4 loopback port `8080` and processes HTTP connections one at a time on the main thread. An idle persistent connection holds the server until its idle timeout expires. Use serial mode for single-threaded tasks or debugging.
+
+### Concurrent startup (`app.run_concurrent_on(...)`)
+
+The [concurrent app example](../tests/consumer/app_concurrent_example.rt) uses multi-threaded connection handling and cooperative shutdown:
+
+```rust
+use fang::{App, ApplicationError, ConcurrentConfig, Request, RequestValues, Response};
+use std::io;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+fn health(_: &Request, _: &mut RequestValues) -> Result<Response, ApplicationError> {
+    Response::text("ready\n")
+}
+
+fn main() -> io::Result<()> {
+    let mut app = App::new();
+    app.get(b"/healthz", health)?;
+    let stop = AtomicBool::new(false);
+    app.run_concurrent_on(
+        "127.0.0.1:8081",
+        &stop,
+        ConcurrentConfig { workers: 4, queue_capacity: 64, drain_timeout: Duration::from_secs(5) },
+    )
+}
+```
+
+Concurrent startup accepts three parameters:
+
+1. **Target socket address**: Socket address string (e.g. `"127.0.0.1:8081"`).
+2. **Cooperative stop flag**: Reference to an `AtomicBool`. Setting `stop.store(true, Ordering::Release)` signals the server loop to stop accepting new connections and initiate shutdown.
+3. **`ConcurrentConfig` parameters**:
+   - `workers`: Number of concurrent worker threads allocated to serve connections.
+   - `queue_capacity`: Bounded queue capacity for pending connection admission. When the queue is full, new connection attempts are rejected at the transport layer.
+   - `drain_timeout`: Graceful shutdown timeout during which active in-flight connection processing completes before server exit.
 
 ## Installation
 
