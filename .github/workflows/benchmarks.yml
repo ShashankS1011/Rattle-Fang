@@ -24,7 +24,12 @@ on:
           - listener
           - backlog
           - accept
+          - latency
         default: routine
+      revisions:
+        description: Full Fang commit hashes for the latency matrix; the first is the reference
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -85,7 +90,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.changes.outputs.benchmark != 'false' }}
     name: ${{ inputs.matrix == 'listener' && 'Stock listener observation' || inputs.matrix == 'diagnostic' && 'Manual batch diagnostics' || inputs.matrix == 'accept' && 'Current-poll accept diagnostic' || 'Benchmark workload' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.matrix == 'accept' && 180 || 90 }}
+    timeout-minutes: ${{ (inputs.matrix == 'accept' || inputs.matrix == 'latency') && 180 || 90 }}
     env:
       GOTOOLCHAIN: local
       GOOS: linux
@@ -122,6 +127,8 @@ jobs:
         with:
           go-version-file: benchmarks/gin/go.mod
           cache: false
+      - name: Test the harness
+        run: python3 -I -m unittest discover -s benchmarks -p 'test_run.py'
       - name: Test the request generator and build the Go executables
         run: |
           log="$RUNNER_TEMP/benchmark-output/go-build.log"
@@ -139,7 +146,7 @@ jobs:
             git diff --exit-code -- benchmarks/gin/go.mod benchmarks/gin/go.sum
           } > "$log" 2>&1
       - name: Build the proof-enabled O3 Fang executable
-        if: inputs.matrix != 'accept'
+        if: inputs.matrix != 'accept' && inputs.matrix != 'latency'
         working-directory: benchmarks
         run: |
           log="$RUNNER_TEMP/benchmark-output/fang-build.log"
@@ -151,6 +158,34 @@ jobs:
             bazel --batch build --override_module="rattle=$RATTLE_WORKSPACE" \
               --sandbox_default_allow_network=false //:fang_server
             install -m 755 bazel-bin/fang_server "$RUNNER_TEMP/benchmark-bin/fang"
+          } > "$log" 2>&1
+      - name: Build the same proof-enabled O3 target from every compared commit
+        if: inputs.matrix == 'latency'
+        env:
+          REVISIONS: ${{ inputs.revisions }}
+        run: |
+          log="$RUNNER_TEMP/benchmark-output/fang-build.log"
+          trap 'cat "$log"' EXIT
+          {
+            tree="$RUNNER_TEMP/revision"
+            bin="$RUNNER_TEMP/benchmark-bin"
+            head=$(git rev-parse HEAD)
+            read -ra revisions <<< "$REVISIONS"
+            git worktree add --detach "$tree" "$head"
+            for revision in "$head" "${revisions[@]}"; do
+              [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo "not a full commit hash: $revision"; exit 1; }
+              git fetch --depth=1 origin "$revision"
+              git -C "$tree" checkout --detach "$revision"
+              (
+                cd "$tree/benchmarks"
+                test "$(cat .bazelversion)" = "$(cat ../.bazelversion)"
+                test "$(bazel --version)" = "bazel $(cat .bazelversion)"
+                bazel --batch build --override_module="rattle=$RATTLE_WORKSPACE" \
+                  --sandbox_default_allow_network=false //:fang_server
+                install -m 755 bazel-bin/fang_server "$bin/$revision"
+              )
+            done
+            cp "$bin/$head" "$bin/fang"
           } > "$log" 2>&1
       - name: Build isolated current-poll stock and probe fixtures
         if: github.event_name == 'workflow_dispatch' && inputs.matrix == 'accept'
@@ -218,10 +253,23 @@ jobs:
       - name: Run alternating loopback samples
         env:
           BENCHMARK_MATRIX: ${{ inputs.matrix || 'routine' }}
+          REVISIONS: ${{ inputs.revisions }}
         run: |
           set -o pipefail
-          python3 -I -m unittest discover -s benchmarks -p 'test_run.py'
-          python3 -I benchmarks/run.py --matrix "$BENCHMARK_MATRIX" \
+          read -ra revisions <<< "$REVISIONS"
+          arguments=(--matrix "$BENCHMARK_MATRIX")
+          for revision in "${revisions[@]}"; do arguments+=(--revision "$revision"); done
+          command=(python3 -I benchmarks/run.py)
+          if [[ "$BENCHMARK_MATRIX" == latency ]]; then
+            # The runner tracks loopback connections for two minutes after they close. This matrix opens
+            # enough to fill that table, and the kernel then drops new connections to every server.
+            sudo ip netns add latency
+            sudo ip -n latency link set lo up
+            command=(sudo --preserve-env bash -c 'ulimit -n "$1"; shift; exec "$@"' - "$(ulimit -n)"
+              nsenter --net=/run/netns/latency --setuid "$(id -u)" --setgid "$(id -g)"
+              env "PATH=$PATH" "HOME=$HOME" "${command[@]}")
+          fi
+          "${command[@]}" "${arguments[@]}" \
             --bin-dir "$RUNNER_TEMP/benchmark-bin" --output "$RUNNER_TEMP/benchmark-output" \
             2>&1 | tee "$RUNNER_TEMP/benchmark-output/harness.log"
       - name: Exercise the private probe with the proof-enabled server checks
