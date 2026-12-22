@@ -97,6 +97,14 @@ fn checked(answer: isize) -> io::Result<usize> {
     Err(io::ErrorKind::InvalidData.into())
 }
 
+/// Every wait fails, because a bell takes the place of the `epoll` instance.
+#[cfg(test)]
+pub(super) fn broken() -> Readiness {
+    let events = owned(linux::eventfd2(0, CLOSE_ON_EXEC)).unwrap();
+    let bell = owned(linux::eventfd2(0, CLOSE_ON_EXEC)).unwrap();
+    Readiness { events, bell }
+}
+
 /// Receive what is already here. `WouldBlock` means nothing is, and zero means the peer closed.
 pub(super) fn receive(stream: &TcpStream, buffer: &mut [u8]) -> io::Result<usize> {
     checked(linux::recvfrom_no_address(stream.as_raw_fd() as u32, buffer, DONT_WAIT, 0))
@@ -104,11 +112,18 @@ pub(super) fn receive(stream: &TcpStream, buffer: &mut [u8]) -> io::Result<usize
 
 /// Whether bytes, a close or an error is waiting to be received.
 pub(super) fn is_readable(stream: &TcpStream) -> bool {
-    let mut byte = [0; 1];
-    match checked(linux::recvfrom_no_address(stream.as_raw_fd() as u32, &mut byte, PEEK_WITHOUT_WAITING, 0)) {
+    match peek(stream) {
         Ok(_) => true,
         Err(error) => error.kind() != io::ErrorKind::WouldBlock,
     }
+}
+
+/// Whether bytes are waiting to be received. A close or an error alone does not count.
+pub(super) fn has_bytes(stream: &TcpStream) -> bool { matches!(peek(stream), Ok(count) if count != 0) }
+
+fn peek(stream: &TcpStream) -> io::Result<usize> {
+    let mut byte = [0; 1];
+    checked(linux::recvfrom_no_address(stream.as_raw_fd() as u32, &mut byte, PEEK_WITHOUT_WAITING, 0))
 }
 
 /// Send what the socket buffer takes now. `WouldBlock` means that it is full.
@@ -154,14 +169,14 @@ fn socket_calls_never_wait_or_raise_a_signal() {
     let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (stream, _) = listener.accept().unwrap();
     let mut buffer = [0; 4];
-    assert!(!is_readable(&stream));
+    assert!(!is_readable(&stream) && !has_bytes(&stream));
     assert_eq!(receive(&stream, &mut buffer).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     client.write_all(b"ab").unwrap();
-    assert!(is_readable(&stream));
+    assert!(is_readable(&stream) && has_bytes(&stream));
     assert_eq!(receive(&stream, &mut buffer).unwrap(), 2);
     assert_eq!(&buffer[..2], b"ab");
     client.shutdown(Shutdown::Write).unwrap();
-    assert!(is_readable(&stream));
+    assert!(is_readable(&stream) && !has_bytes(&stream));
     assert_eq!(receive(&stream, &mut buffer).unwrap(), 0);
     // Nobody reads, so the buffers fill up.
     let start = Instant::now();

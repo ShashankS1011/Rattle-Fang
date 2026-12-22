@@ -328,6 +328,46 @@ fn complete_but_late_write_is_terminal_not_incomplete() {
 }
 
 #[test]
+fn a_full_send_buffer_does_not_change_the_response() {
+    use crate::server::wait_for_test_flag;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Both socket buffers together hold less than this while nobody reads.
+    const SIZE: usize = 16 * 1024 * 1024;
+    let mut wire = Vec::with_capacity(SIZE);
+    for index in 0..SIZE { wire.push((index % 251) as u8); }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    let is_full = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            wait_for_test_flag(&is_full);
+            let mut received = Vec::new();
+            client.read_to_end(&mut received).unwrap();
+            received
+        });
+        let mut calls = 0;
+        let outcome = write_response(&mut stream, &wire, true, || {
+            calls += 1;
+            // The second call follows the send that filled the buffer.
+            if calls == 2 { is_full.store(true, Ordering::Release); }
+            Some(Duration::from_secs(5))
+        });
+        assert_eq!(outcome, Some(true));
+        assert!(calls > 2);
+        drop(stream);
+        assert!(reader.join().unwrap() == wire);
+    });
+    // Without a reader the time budget ends the response.
+    let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    let start = Instant::now();
+    let budget = Duration::from_millis(100);
+    assert_eq!(write_response(&mut stream, &wire, true, || remaining(start, budget, budget)), None);
+}
+
+#[test]
 fn only_a_silent_client_that_announced_its_last_request_is_closed_at_once() {
     let config = ServerConfig::default();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

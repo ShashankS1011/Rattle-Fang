@@ -35,7 +35,7 @@ pub struct ServerConfig {
     pub request_body_limit: usize,
     /// Maximum buffered body, raw stream unit, or encoded SSE event (not total stream size).
     pub response_body_limit: usize,
-    /// Maximum inactivity during a blocking receive.
+    /// Maximum inactivity during a receive, and maximum wait for the first bytes of a request.
     pub idle_timeout: Duration,
     /// Total receive budget per request, starting at accept for request one.
     pub read_timeout: Duration,
@@ -69,15 +69,15 @@ impl ServerConfig {
 }
 
 /// Limits for opt-in concurrent serving. Zero drain time closes every connection
-/// whose first request has not started.
+/// whose next request has not started.
 pub struct ConcurrentConfig {
     /// Fixed worker count, 1..=64.
     pub workers: usize,
     /// Connection slots beyond the worker count, 1..=1024. A connection that waits
     /// for its first or next request holds a slot, not a worker.
     pub queue_capacity: usize,
-    /// Time after observed stop during which accepted connections may start their
-    /// first request (at most 24 hours).
+    /// Time after observed stop during which requests that wait for a worker, and the
+    /// first request of an accepted connection, may start (at most 24 hours).
     pub drain_timeout: Duration,
 }
 
@@ -132,10 +132,13 @@ impl Server {
 
     /// Run a compiled router on fixed scoped workers. Waiting connections hold
     /// slots, not workers. Without a free slot the newly accepted socket closes
-    /// unparsed. A wait for a worker uses the read budget.
+    /// unparsed. The first request's read budget includes its wait for a worker. A
+    /// follow-up can wait for one more read timeout, and its read budget starts when
+    /// a worker receives it.
     /// Uses the same one-way stop flag and idle polling interval as `run`.
-    /// On stop the listener closes before accepted connections drain. At the cutoff
-    /// unstarted exchanges are dropped; in-flight callbacks must still return.
+    /// On stop the listener closes before accepted connections drain, and connections
+    /// between requests close. At the cutoff requests that have not started are
+    /// dropped; in-flight callbacks must still return.
     /// Spawn, accept and wait failures close waiting connections and join started workers.
     pub fn run_concurrent(self, router: &Router, stop: &AtomicBool, limits: ConcurrentConfig) -> io::Result<()> {
         let Server { listener, config, max_requests } = self;
