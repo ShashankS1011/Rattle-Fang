@@ -15,10 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: readiness, part: root, revision: debcbdab402a5e5672408f8f59f199d1116b3c4b}
-          - {name: direct-close, part: root, revision: f9d18bd9dd296cbd8b5f2853f21228fab2a8719b}
-          - {name: direct-close, part: consumer, revision: f9d18bd9dd296cbd8b5f2853f21228fab2a8719b}
-          - {name: shared-listener, part: library, revision: 62f67179c8312e44192b06d3ac8b969184847f8b}
+          - {name: watchers, part: root, revision: 7779389d4ebadcd65f7727c21f5b8a1b517c6e3b}
+          - {name: watchers, part: consumer, revision: 7779389d4ebadcd65f7727c21f5b8a1b517c6e3b}
+          - {name: shared-listener, part: library, revision: 7f5e9690d69b8cdd129c9c05c55e3e6546a8945e}
     name: ${{ matrix.name }} ${{ matrix.part }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
