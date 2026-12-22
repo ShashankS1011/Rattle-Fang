@@ -483,9 +483,20 @@ fn answered_connections_use_no_slot(address: &SocketAddr, _: &AtomicBool) -> io:
     Ok(())
 }
 
-/// Clients of a server with one worker finish or stop it.
-fn waiting_lifecycle(idle_timeout: Duration, clients: fn(&SocketAddr, &AtomicBool) -> io::Result<()>,
-    queue_capacity: usize) -> io::Result<()> {
+fn held_requests_leave_the_last_worker_reachable(address: &SocketAddr, _: &AtomicBool) -> io::Result<()> {
+    let mut clients = Vec::new();
+    for count in 1..=5 { clients.push(hold_client(address, count)?); }
+    let mut active = connect(address)?;
+    exchange(&mut active)?;
+    exchange(&mut active)?;
+    RELEASE.store(true, Ordering::Release);
+    for mut client in clients { expect_eof(&mut client, OK)?; }
+    exchange(&mut active)
+}
+
+/// The clients finish on their own or stop the server.
+fn waiting_lifecycle(idle_timeout: Duration, workers: usize, queue_capacity: usize,
+    clients: fn(&SocketAddr, &AtomicBool) -> io::Result<()>) -> io::Result<()> {
     RELEASE.store(false, Ordering::Release);
     let config = ServerConfig { idle_timeout, read_timeout: Duration::from_secs(30), ..ServerConfig::default() };
     let server = Server::bind_with_keep_alive(LOOPBACK, config, 100)?;
@@ -503,7 +514,7 @@ fn waiting_lifecycle(idle_timeout: Duration, clients: fn(&SocketAddr, &AtomicBoo
             result
         });
         let served = server.run_concurrent(&router, &stop,
-            ConcurrentConfig { workers: 1, queue_capacity, drain_timeout: Duration::ZERO });
+            ConcurrentConfig { workers, queue_capacity, drain_timeout: Duration::ZERO });
         client.join().unwrap()?;
         served
     })
@@ -527,8 +538,9 @@ fn main() -> io::Result<()> {
     for case in [StopCase::Drain, StopCase::Discard, StopCase::ReadExpired] {
         concurrent_lifecycle(case)?;
     }
-    waiting_lifecycle(Duration::from_secs(30), idle_connections_leave_the_worker_free, 2)?;
-    waiting_lifecycle(Duration::from_millis(500), requests_outwait_the_idle_timeout, 2)?;
-    waiting_lifecycle(Duration::from_secs(30), waiting_connections_use_every_slot, 1)?;
-    waiting_lifecycle(Duration::from_secs(30), answered_connections_use_no_slot, 1)
+    waiting_lifecycle(Duration::from_secs(30), 1, 2, idle_connections_leave_the_worker_free)?;
+    waiting_lifecycle(Duration::from_millis(500), 1, 2, requests_outwait_the_idle_timeout)?;
+    waiting_lifecycle(Duration::from_secs(30), 1, 1, waiting_connections_use_every_slot)?;
+    waiting_lifecycle(Duration::from_secs(30), 1, 1, answered_connections_use_no_slot)?;
+    waiting_lifecycle(Duration::from_secs(30), 6, 1, held_requests_leave_the_last_worker_reachable)
 }
