@@ -15,7 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: watchers, part: consumer, revision: 1edba9d5772219caffd18caf46559efd7426cdfe}
+          - {name: merged, part: root, revision: b9e32154f4790333f31d582bc0421fd52ebfc9bb}
+          - {name: merged, part: consumer, revision: b9e32154f4790333f31d582bc0421fd52ebfc9bb}
     name: ${{ matrix.name }} ${{ matrix.part }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
