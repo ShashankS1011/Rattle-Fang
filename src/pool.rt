@@ -12,11 +12,15 @@ use std::mem;
 use std::net::{Shutdown, TcpStream};
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const TICK_MILLIS: u64 = 10;
+/// Workers that wait for reports at the same time. Every report wakes a waiting
+/// worker, although a busy one could often take it a moment later. With one
+/// watcher, every report on a quiet server would also need a handover.
+const WATCHERS: usize = 2;
 
 struct Connection {
     stream: TcpStream,
@@ -58,8 +62,18 @@ struct Room {
     lingering: VecDeque<Linger>,
 }
 
+/// Workers without a connection. A few of them wait for reports and the others rest.
+struct Watch {
+    /// Includes the resting workers that were called but have not woken yet.
+    watchers: usize,
+    resting: usize,
+    called: usize,
+}
+
 pub(super) struct Pool<'a> {
     readiness: Readiness,
+    watch: Mutex<Watch>,
+    call: Condvar,
     /// Held while the listener is released. Then the end of the drain, or None after a failure.
     gate: Mutex<Option<Instant>>,
     /// False once admission ends.
@@ -89,6 +103,8 @@ impl<'a> Pool<'a> {
         }
         Ok(Self {
             readiness: Readiness::new()?,
+            watch: Mutex::new(Watch { watchers: 0, resting: 0, called: 0 }),
+            call: Condvar::new(),
             gate: Mutex::new(None),
             open: AtomicBool::new(true),
             closed: AtomicBool::new(false),
@@ -111,7 +127,10 @@ impl<'a> Pool<'a> {
 
     /// Wait for one report and act on it. False means that this worker is done.
     pub(super) fn step(&self, input: &mut Input) -> bool {
-        match self.readiness.wait() {
+        self.join_watch();
+        let report = self.readiness.wait();
+        self.leave_watch();
+        match report {
             Ok(Some(BELL)) => return false,
             Ok(Some(token)) => {
                 let claimed = self.claim(token);
@@ -124,6 +143,32 @@ impl<'a> Pool<'a> {
             }
         }
         true
+    }
+
+    /// Rest while enough other workers wait for reports.
+    fn join_watch(&self) {
+        let mut watch = self.watch.lock().unwrap();
+        if watch.watchers < WATCHERS {
+            watch.watchers += 1;
+            return;
+        }
+        watch.resting += 1;
+        while watch.called == 0 { watch = self.call.wait(watch).unwrap(); }
+        watch.called -= 1;
+    }
+
+    /// The last watcher calls a resting worker first, so the next report never
+    /// waits for a handler. At the end the workers call each other this way.
+    fn leave_watch(&self) {
+        let mut watch = self.watch.lock().unwrap();
+        if watch.watchers > 1 || watch.resting == 0 {
+            watch.watchers -= 1;
+            return;
+        }
+        watch.resting -= 1;
+        watch.called += 1;
+        drop(watch);
+        self.call.notify_one();
     }
 
     /// Take a connection from the acceptor. Without a free slot it closes here, unparsed.
