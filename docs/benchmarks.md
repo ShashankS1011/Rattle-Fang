@@ -52,10 +52,33 @@ A second manual extended run on current `master`, [run 50647136389, attempt 1](h
 
 JSON object serialization and request binding remain excluded because Fang and Gin do not provide equivalent benchmark operations here. The JSON endpoint measures delivery of pre-encoded bytes, not a serializer comparison.
 
+## When to run benchmarks
+
+Benchmark a change that can affect work done on every request or connection.
+
+| Trigger | Applies to |
+| --- | --- |
+| Automatic on pull requests | Changes to `benchmarks/**`, `.github/workflows/benchmarks.yml`, `src/server.rt`, `src/stream.rt`, `src/buffered_body.rt`, `MODULE.bazel*` or `.bazel*`. |
+| Automatic on `master` | Pushes that match the path filter in the [workflow](../.github/workflows/benchmarks.yml). |
+| `benchmark` label required | Changes to request parsing, route dispatch, middleware execution, response serialization, buffering, workers, queueing, admission or timeouts outside the automatic paths; opt-in features that run on each request, to check that the disabled path adds no noticeable cost; proof work that changes production code on these paths; any pull request that claims a performance effect. |
+| Not needed | Documentation, tests, proofs that leave production code unchanged, and helpers that run only when a handler calls them. |
+
+The pull request author adds the label, and the reviewer checks the choice. Adding it starts the workload for the current head. Each later push runs the workload again until the label is removed. Other labels have no effect. On a pull request from a fork, the label takes effect on the next push; to start it sooner, a maintainer reruns all jobs of the latest **Fang benchmarks** run. If CI cannot read the labels or classify the changed paths, it runs the workload. Otherwise the required `benchmark` check is skipped, which does not block merging.
+
+On an issue, the label means that the work is expected to provide benchmark evidence. By roadmap item:
+
+- **FANG-030, FANG-031:** expected.
+- **FANG-022:** when a policy runs on each request.
+- **FANG-035:** only when production code changes.
+- **FANG-024, FANG-025, FANG-034:** normally not needed.
+- **FANG-010:** one manual `extended` run before a release, for information and not as a release gate.
+
+One run on a shared runner does not establish a performance effect. A performance claim needs repeated, matched base and head runs. Link each run and report the exact SHAs, throughput, P50, P95, P99, errors and variance. Rerun a suspected regression before judging it. There is no numeric threshold.
+
 ## Workload
 
 - Both [Fang](../benchmarks/fang_server.rt) and [Gin](../benchmarks/gin/main.go) register the two endpoints below with no middleware or access logging. Each request is bodyless HTTP/1.1 and expects `200`, without compression or TLS.
-- Both bind an OS-assigned port on `127.0.0.1`. Both use five-second idle/read/write timeout settings, but their timeout accounting, framing, kernel socket options, and admission are not identical. Fang uses the public `App` to compile the router, plus `Server::run_concurrent` with 64 workers, a queue of 1024 accepted connections and a 100-request keep-alive cap. This is **not** the serial README example. Gin uses `gin.New` in release mode with Go `net/http` connection scheduling, not a 64-worker emulation. At more than 64 clients, Fang can queue connections while workers remain tied to active sockets.
+- Both bind an OS-assigned port on `127.0.0.1`. Both use five-second idle/read/write timeout settings, but their timeout accounting, framing, kernel socket options, and admission are not identical. Fang uses the public `App` to compile the router, plus `Server::run_concurrent` with 64 workers, a queue of 1024 accepted connections and a 100-request keep-alive cap. This is **not** the serial README example. Gin uses `gin.New` in release mode with Go `net/http` connection scheduling, not a 64-worker emulation. A Fang connection holds a worker only from the first byte of a request to the end of its response.
 - The [request generator](../benchmarks/client/main.go) runs a fixed number of sequential clients with one socket each and no pipelining, retries, or redirects. New-TCP opens one connection per request and sends `Connection: close`. Keep-alive sends up to 16 sequential requests on each socket and sends `Connection: close` on the last one. Smaller final batches are allowed: at 1024 clients the measured batch is four requests. Both frameworks get the same request sequence and reconnect pattern for a given case.
 - Each sample starts a fresh process, waits for its bound port, checks one readiness request, then warms up with at least 1024 total requests and four per client. The measured phase uses 4096 requests split equally among the clients. The harness verifies the HTTP version, status, content type, length, body, expected connection policy, and request/connection counts. Closing the control pipe requests clean shutdown; a timeout or nonzero exit fails the sample.
 - Builds and client tests finish before sampling. The [runner script](../benchmarks/run.py) runs the servers sequentially with the same inherited CPU affinity and orders each case Fang, Gin, Gin, Fang. Server and load generator share the runner. CPU quota, hardware, neighboring workload, and process history can vary across workflow runs. The benchmark has no performance threshold.
@@ -94,7 +117,7 @@ Gin is the requested comparison target and adds no dependency to Fang itself. Th
 
 ## Reproduce on hosted Linux
 
-The workflow runs the routine matrix on benchmark-affecting PRs and `master` pushes using [GitHub path filters](https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions#onpushpull_requestpull_request_targetpathspaths-ignore); routine docs-only changes do not trigger it. Do not require this path-filtered workflow as an unconditional branch check. To rerun both modes at all five client counts on an authorized branch with the workflow available, dispatch:
+The workflow runs the routine matrix on `master` pushes that match its path filter. Pull requests follow the [benchmark policy](#when-to-run-benchmarks). To rerun both modes at all five client counts on an authorized branch with the workflow available, dispatch:
 
 ```sh
 gh workflow run benchmarks.yml --repo hvckfy/Rattle-Fang --ref master -f matrix=extended
