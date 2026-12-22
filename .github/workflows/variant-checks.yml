@@ -1,0 +1,49 @@
+name: Variant checks
+
+on:
+  push:
+    branches: [chore/FANG-031-variant-checks]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: readiness, part: root, revision: 57e60c55fdbe01622b04c633ac11d596efb34ce9}
+          - {name: readiness, part: consumer, revision: 57e60c55fdbe01622b04c633ac11d596efb34ce9}
+          - {name: admission, part: root, revision: 30965bdf0ae5c58d8a3ac3d648c0f69d4b5e5213}
+    name: ${{ matrix.name }} ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: CS21B043/setup-rattle@904e1c6fca6a3562a1964d2b281451dd12ba0316 # v1.0.2
+        with:
+          commit: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+          sources: 'true'
+          swap-gb: '16'
+          cache-proofs: 'false'
+      - name: Build Fang with proofs
+        if: matrix.part == 'root'
+        run: bazel build --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false //:fang
+      - name: Test protocol and loopback exchanges
+        if: matrix.part == 'root'
+        run: |
+          bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors \
+            //:protocol_test //tests:exchange_loopback_test
+      - name: Test the consumer lifecycle and examples
+        if: matrix.part == 'consumer'
+        working-directory: tests/consumer
+        run: |
+          bazel test --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false --test_output=errors --keep_going \
+            //:standalone_server_test //:app_loopback_test //:rest_example_test //:sse_example_test //:in_process_test
+          bazel build --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false \
+            //:app_example //:app_concurrent_example
+          timeout 20s python3 -I check-app-example.py
