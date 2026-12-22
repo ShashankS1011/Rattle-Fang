@@ -447,3 +447,62 @@ fn probe_listener_release(fatal: bool) {
     client.read_to_end(&mut wire).unwrap();
     assert!(wire.starts_with(b"HTTP/1.0 200 OK\r\n"));
 }
+
+#[test]
+fn late_report_does_not_reach_the_next_connection_of_a_slot() {
+    use crate::server::{assert_unanswered, requested};
+    use std::io::Read;
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut expired, first) = requested(&listener);
+    let (mut served, second) = requested(&listener);
+    let config = ServerConfig::default();
+    let stop = AtomicBool::new(false);
+    let pool = Pool::new(1, Service::Fixed, &config, &stop, 1).unwrap();
+    let start = Instant::now();
+    pool.admit(first, start);
+    // A worker takes the report, but the slot changes hands before it acts.
+    let token = pool.readiness.wait().unwrap().unwrap();
+    pool.sweep(start.checked_add(config.read_timeout).unwrap()).unwrap();
+    assert_unanswered(&mut expired);
+    pool.admit(second, Instant::now());
+    assert!(pool.claim(token).is_none());
+    assert!(pool.step(&mut Input { bytes: [0; 1024], next: 0, end: 0 }));
+    let mut wire = Vec::new();
+    served.read_to_end(&mut wire).unwrap();
+    assert!(wire.starts_with(b"HTTP/1.0 200 OK\r\n"));
+}
+
+#[test]
+fn lingering_ends_at_the_time_and_byte_limits() {
+    use crate::server::requested;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = ServerConfig::default();
+    let stop = AtomicBool::new(false);
+    let pool = Pool::new(1, Service::Fixed, &config, &stop, 2).unwrap();
+    for floods in [false, true] {
+        let (mut client, stream) = requested(&listener);
+        pool.admit(stream, Instant::now());
+        assert!(pool.step(&mut Input { bytes: [0; 1024], next: 0, end: 0 }));
+        let mut wire = Vec::new();
+        client.read_to_end(&mut wire).unwrap();
+        assert!(wire.starts_with(b"HTTP/1.0 200 OK\r\n"));
+        let since = pool.room.lock().unwrap().lingering.front().unwrap().since;
+        if floods {
+            client.write_all(&[0; CLOSE_DRAIN_BYTES]).unwrap();
+            let start = Instant::now();
+            while !pool.room.lock().unwrap().lingering.is_empty() {
+                assert!(start.elapsed() < Duration::from_secs(5), "the byte limit did not close the connection");
+                pool.sweep(since).unwrap();
+            }
+        } else {
+            let budget = close_budget(&config);
+            pool.sweep(since.checked_add(budget - Duration::from_nanos(1)).unwrap()).unwrap();
+            assert_eq!(pool.room.lock().unwrap().lingering.len(), 1);
+            pool.sweep(since.checked_add(budget).unwrap()).unwrap();
+        }
+        assert!(pool.room.lock().unwrap().lingering.is_empty());
+    }
+}

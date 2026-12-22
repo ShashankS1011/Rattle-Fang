@@ -419,6 +419,96 @@ fn persistent_lifecycle(compiled: bool) -> io::Result<()> {
     })
 }
 
+fn exchange(client: &mut TcpStream) -> io::Result<()> {
+    client.write_all(GET11)?;
+    prefix(client, EMPTY11)
+}
+
+fn idle_connections_leave_the_worker_free(address: &SocketAddr, stop: &AtomicBool) -> io::Result<()> {
+    let mut silent = connect(address)?;
+    let mut idle = connect(address)?;
+    exchange(&mut idle)?;
+    let mut active = connect(address)?;
+    exchange(&mut active)?;
+    exchange(&mut idle)?;
+    exchange(&mut active)?;
+    // The timeouts are longer than the clients wait, so only the stop ends these connections.
+    stop.store(true, Ordering::Release);
+    closed_without_response(&mut idle)?;
+    closed_without_response(&mut active)?;
+    closed_without_response(&mut silent)
+}
+
+fn requests_outwait_the_idle_timeout(address: &SocketAddr, _: &AtomicBool) -> io::Result<()> {
+    let mut followup = connect(address)?;
+    exchange(&mut followup)?;
+    let mut active = hold_client(address, 1)?;
+    followup.write_all(GET11)?;
+    let mut first = connect(address)?;
+    first.write_all(GET11)?;
+    thread::sleep(Duration::from_millis(1200));
+    RELEASE.store(true, Ordering::Release);
+    expect_eof(&mut active, OK)?;
+    prefix(&mut followup, EMPTY11)?;
+    prefix(&mut first, EMPTY11)?;
+    // Without another request both connections end.
+    closed_without_response(&mut followup)?;
+    closed_without_response(&mut first)
+}
+
+fn waiting_connections_use_every_slot(address: &SocketAddr, _: &AtomicBool) -> io::Result<()> {
+    let mut first = connect(address)?;
+    exchange(&mut first)?;
+    let mut second = connect(address)?;
+    exchange(&mut second)?;
+    closed_without_response(&mut connect(address)?)?;
+    exchange(&mut second)?;
+    drop(first);
+    for _ in 0..500 {
+        if exchange(&mut connect(address)?).is_ok() { return Ok(()); }
+        thread::sleep(Duration::from_millis(5));
+    }
+    Err(io::ErrorKind::TimedOut.into())
+}
+
+fn answered_connections_use_no_slot(address: &SocketAddr, _: &AtomicBool) -> io::Result<()> {
+    let mut answered = Vec::new();
+    for _ in 0..50 {
+        let mut client = connect(address)?;
+        client.write_all(b"GET /echo HTTP/1.1\r\nHost:x\r\nConnection: close\r\n\r\n")?;
+        prefix(&mut client, CLOSE11)?;
+        answered.push(client);
+    }
+    for client in &mut answered { closed_without_response(client)?; }
+    Ok(())
+}
+
+/// Clients of a server with one worker finish or stop it.
+fn waiting_lifecycle(idle_timeout: Duration, clients: fn(&SocketAddr, &AtomicBool) -> io::Result<()>,
+    queue_capacity: usize) -> io::Result<()> {
+    RELEASE.store(false, Ordering::Release);
+    let config = ServerConfig { idle_timeout, read_timeout: Duration::from_secs(30), ..ServerConfig::default() };
+    let server = Server::bind_with_keep_alive(LOOPBACK, config, 100)?;
+    let address = server.local_addr()?;
+    let mut builder = RouterBuilder::new(&[]);
+    builder.add_pattern(b"GET", b"/echo", echo, &[]).unwrap();
+    builder.add_pattern(b"GET", b"/held", held, &[]).unwrap();
+    let router = builder.build().unwrap();
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| -> io::Result<()> {
+        let client = scope.spawn(|| {
+            let result = clients(&address, &stop);
+            RELEASE.store(true, Ordering::Release);
+            stop.store(true, Ordering::Release);
+            result
+        });
+        let served = server.run_concurrent(&router, &stop,
+            ConcurrentConfig { workers: 1, queue_capacity, drain_timeout: Duration::ZERO });
+        client.join().unwrap()?;
+        served
+    })
+}
+
 fn main() -> io::Result<()> {
     let mut invalid = ServerConfig::default();
     invalid.request_body_limit = 0;
@@ -437,5 +527,8 @@ fn main() -> io::Result<()> {
     for case in [StopCase::Drain, StopCase::Discard, StopCase::ReadExpired] {
         concurrent_lifecycle(case)?;
     }
-    Ok(())
+    waiting_lifecycle(Duration::from_secs(30), idle_connections_leave_the_worker_free, 2)?;
+    waiting_lifecycle(Duration::from_millis(500), requests_outwait_the_idle_timeout, 2)?;
+    waiting_lifecycle(Duration::from_secs(30), waiting_connections_use_every_slot, 1)?;
+    waiting_lifecycle(Duration::from_secs(30), answered_connections_use_no_slot, 1)
 }
