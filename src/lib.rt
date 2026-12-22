@@ -241,7 +241,7 @@ fn response_wire<F: Fn() -> bool>(decision: Progress, service: &Service, respons
 }
 
 // Send FIN after the complete response, before closing with unread input.
-// Never interpret discarded bytes or let a non-closing peer retain the worker.
+// Never interpret discarded bytes or let a non-closing peer retain the serial server.
 fn staged_close(stream: &mut TcpStream, config: &ServerConfig, scratch: &mut [u8]) -> Option<()> {
     staged_close_with_clock(stream, config, scratch, || Instant::try_now().ok())
 }
