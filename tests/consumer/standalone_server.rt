@@ -226,7 +226,7 @@ fn saturated_clients(address: &SocketAddr, stop: &AtomicBool, case: StopCase) ->
     let mut waiting = connect(address)?;
     waiting.write_all(b"GET /queued HTTP/1.0\r\n\r\n")?;
     // Both workers are inside handlers. Closure of the next socket witnesses
-    // admission of the preceding socket to the single FIFO slot.
+    // admission of the preceding socket to the last free slot.
     closed_without_response(&mut connect(address)?)?;
     if matches!(case, StopCase::ReadExpired) {
         // Wait more than the entire read budget *after* observing admission.

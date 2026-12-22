@@ -115,3 +115,69 @@ pub(super) fn is_readable(stream: &TcpStream) -> bool {
 pub(super) fn send(stream: &TcpStream, bytes: &[u8]) -> io::Result<usize> {
     checked(linux::sendto(stream.as_raw_fd() as u32, bytes, DONT_WAIT_OR_SIGNAL, None, 0))
 }
+
+#[test]
+fn a_registration_reports_once_until_it_is_armed_again() {
+    use std::io::Write;
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut early = TcpStream::connect(address).unwrap();
+    let (first, _) = listener.accept().unwrap();
+    let mut late = TcpStream::connect(address).unwrap();
+    let (second, _) = listener.accept().unwrap();
+    let readiness = Readiness::new().unwrap();
+    // Reports follow the arrival of bytes, not the registration.
+    readiness.add(second.as_raw_fd(), 2).unwrap();
+    readiness.add(first.as_raw_fd(), 1).unwrap();
+    early.write_all(b"a").unwrap();
+    late.write_all(b"b").unwrap();
+    assert_eq!(readiness.wait().unwrap(), Some(1));
+    early.write_all(b"a").unwrap();
+    assert_eq!(readiness.wait().unwrap(), Some(2));
+    readiness.arm(first.as_raw_fd(), 3).unwrap();
+    assert_eq!(readiness.wait().unwrap(), Some(3));
+    // A closed descriptor reports nothing, and the bell reports to every waiter.
+    readiness.arm(second.as_raw_fd(), 4).unwrap();
+    drop(second);
+    readiness.ring().unwrap();
+    assert_eq!(readiness.wait().unwrap(), Some(BELL));
+    assert_eq!(readiness.wait().unwrap(), Some(BELL));
+}
+
+#[test]
+fn socket_calls_never_wait_or_raise_a_signal() {
+    use std::io::Write;
+    use std::net::{Shutdown, TcpListener};
+    use std::time::{Duration, Instant};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    let mut buffer = [0; 4];
+    assert!(!is_readable(&stream));
+    assert_eq!(receive(&stream, &mut buffer).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    client.write_all(b"ab").unwrap();
+    assert!(is_readable(&stream));
+    assert_eq!(receive(&stream, &mut buffer).unwrap(), 2);
+    assert_eq!(&buffer[..2], b"ab");
+    client.shutdown(Shutdown::Write).unwrap();
+    assert!(is_readable(&stream));
+    assert_eq!(receive(&stream, &mut buffer).unwrap(), 0);
+    // Nobody reads, so the buffers fill up.
+    let start = Instant::now();
+    let error = loop {
+        assert!(start.elapsed() < Duration::from_secs(5), "the send buffer did not fill");
+        if let Err(error) = send(&stream, &[0; 4096]) { break error; }
+    };
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    drop(client);
+    // The reset discards the buffered bytes. Sending then fails instead of ending the process.
+    let error = loop {
+        assert!(start.elapsed() < Duration::from_secs(10), "the reset did not arrive");
+        match send(&stream, b"c") {
+            Err(error) if error.kind() != io::ErrorKind::WouldBlock => break error,
+            _ => (),
+        }
+    };
+    assert!(matches!(error.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe));
+}

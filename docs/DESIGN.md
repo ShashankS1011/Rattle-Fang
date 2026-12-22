@@ -60,7 +60,18 @@ The handler borrows a read-only request. `method()` and `target()` expose the or
 
 `header_values(name)` borrows each matching request-owned value in wire order, ignoring ASCII name case and trimming surrounding spaces and tabs. A missing or invalid name returns no values. An empty field returns one empty slice. Commas and interior whitespace remain intact.
 
+`cookies()` borrows name and value pairs from every `Cookie` field in wire order. It splits each field on `;`, trims spaces and tabs around each pair, and splits at the first `=`. A name must be a nonempty HTTP token and is case-sensitive. A value is raw: it can be empty, contain further `=` bytes, or keep surrounding quotes, and it is never percent-decoded. Because `;` always separates pairs, a quoted value cannot contain it. Repeated names stay in order; a client can send the same name for several paths or domains, so an application that expects one cookie should reject a repeat. No `Cookie` field yields no pairs. An empty field, an empty segment such as a trailing `;`, a pair without `=`, an invalid name, or more than 64 pairs in total yields `"invalid cookie"` with no partial result. Cookies are untrusted client input.
+
 `raw_query()` borrows everything after the first literal `?`, distinguishing `None` from `Some` with zero bytes. `query_pairs()` returns owned byte pairs in wire order, including duplicates. It splits on literal `&` and the first literal `=` before decoding. Empty segments are skipped; a bare key has an empty value. `%HH` decodes once, `+` becomes space, and `%2B` remains a literal plus. Decoded high bytes need not be UTF-8. An empty key, invalid escape, decoded C0 or DEL, or more than 32 pairs yields a fixed error label and no partial result. The request-line cap bounds decoded size. Invalid wire escapes already fail head validation.
+
+`Request::query_u64(name) -> Result<Option<u64>, QueryIntegerError>` converts the only value of one query name to an integer from 0 to 18,446,744,073,709,551,615. It works in a fixed order:
+
+1. Split and decode the entire query with the `query_pairs()` rules. Any failure, including one in an unrelated pair or a 33rd pair, returns `InvalidQuery`.
+2. Compare decoded names byte for byte. No match returns `Ok(None)`; more than one match returns `Repeated`, whatever the values are.
+3. Check the decoded value. A bare name or a name with nothing after `=` returns `Empty`. Any byte other than an ASCII digit returns `NotInteger`, even when the digits before it would overflow.
+4. Convert the digits. A value above the maximum returns `OutOfRange`; it never wraps or saturates.
+
+Percent-encoded digits are accepted because decoding comes first: `%31` is `1`, while `%2531` decodes once to `%31` and is `NotInteger`. A literal `+` decodes to a space, so `+1`, `%2B1`, and `-1` are all `NotInteger`. Leading zeros are allowed, and only the request-line cap limits their number. Errors carry no submitted bytes, and the handler chooses the response. An incomplete or non-hexadecimal escape never reaches a handler: head validation rejects it with the fixed 400. An escape such as `%00` passes head validation and returns `InvalidQuery`. Each call decodes the query again; use `query_pairs()` directly to read several values or repeated names. The [consumer example](../tests/consumer/query_integer_example.rt) maps each outcome to a response.
 
 `Request::form_pairs() -> Result<Vec<(Vec<u8>, Vec<u8>)>, RequestError>` applies the same pair rules to `body()`, not the query. It requires exactly one `Content-Type` field: after trimming field-edge spaces and tabs, the media type must match `application/x-www-form-urlencoded` case-insensitively, with no suffix except the literal `; charset=utf-8`. A missing or duplicate field, comma list, other type or parameter, or invalid pair returns `"invalid form"` with no partial result. The suffix does not validate UTF-8. With a matching type, an absent or empty body returns zero pairs.
 
@@ -73,6 +84,32 @@ The transport enforces its configured body cap (default and maximum 65,536 bytes
 `Response::attachment(filename: &[u8], body: Vec<u8>) -> Result<Response, ApplicationError>` takes ownership of 0–65,536 application-supplied bytes and returns a 200 response with `Content-Type: application/octet-stream` and one `Content-Disposition: attachment; filename="..."` field. The filename must be 1–128 ASCII bytes, start with a letter or digit, and otherwise contain only letters, digits, `.`, `_`, or `-`. Invalid names and oversized bodies return `ApplicationError::Internal`; Fang never rewrites the name. The configured server response cap still applies: an oversized response becomes the existing redacted 500, without attachment metadata. HEAD retains both fields but omits the body and `Content-Length`.
 
 The filename is an advisory label, not a local path. The constructor does not consult the request, open files, infer MIME types, process ranges, or stream the body. Root containment, symlink handling, static-file serving, and templates remain Planned; the filename grammar provides no filesystem guarantees.
+
+### MIME types by name
+
+`mime_type_for_name(name: &[u8]) -> &'static [u8]` chooses a media type from an application-provided name. Pass the result to `content_type(value)`; no response constructor calls it.
+
+| Extension | Media type |
+| --- | --- |
+| `css` | `text/css` |
+| `csv` | `text/csv` |
+| `gif` | `image/gif` |
+| `htm`, `html` | `text/html` |
+| `jpeg`, `jpg` | `image/jpeg` |
+| `js` | `text/javascript` |
+| `json` | `application/json` |
+| `pdf` | `application/pdf` |
+| `png` | `image/png` |
+| `svg` | `image/svg+xml` |
+| `txt` | `text/plain` |
+| `webp` | `image/webp` |
+| `woff2` | `font/woff2` |
+
+The extension is every byte after the last `.`. It must equal a listed entry, ignoring ASCII letter case only. Earlier dots have no effect: `page.html.png` is `image/png` and `page.html.gz` is unknown. A leading dot counts, so `.html` is `text/html`. An empty name, a name without a dot, a trailing dot, and any other extension, including one with spaces, control bytes, path separators or non-ASCII bytes, yield `application/octet-stream`.
+
+The name is opaque bytes. Fang does not validate it, decode percent escapes, split it into path components, or require UTF-8; bytes before the last dot never affect the result. A match says nothing about the content: Fang neither opens files nor inspects the body. Browsers can execute scripts in `text/html` and `image/svg+xml`, so do not derive the type of untrusted content from an untrusted name.
+
+The result never includes a charset because a name does not establish the text encoding. For known UTF-8 text, pass an explicit value such as `text/html; charset=utf-8` to `content_type` instead.
 
 ### Compiled pattern routing (implemented; hosted verification passed)
 
@@ -106,25 +143,29 @@ Stop is cooperative. A stop racing with admission may permit one exchange, and a
 
 The default `Server::bind` policy remains close-after-one for serial and concurrent servers. Both support the opt-in [persistent connection policy](#persistent-connections).
 
-`Server::run_concurrent(router, stop, limits)` opts a compiled router into concurrent dispatch. `ConcurrentConfig` requires a fixed worker count (1–64), FIFO queue capacity (1–1024), and drain timeout (zero through 24 hours). Invalid limits return `InvalidInput` before any worker starts. These limits do not apply to serial serving.
+`Server::run_concurrent(router, stop, limits)` opts a compiled router into concurrent dispatch. `ConcurrentConfig` requires a fixed worker count (1–64), queue capacity (1–1024), and drain timeout (zero through 24 hours). Invalid limits return `InvalidInput` before any worker starts. These limits do not apply to serial serving.
 
-One acceptor owns the nonblocking listener. It timestamps each accepted socket and transfers it to the queue or closes it immediately if the queue is full, without parsing or sending a 503. At most one extra socket is being admitted beyond the queued and active sockets; the kernel listen backlog is separate. Workers remove one socket under the queue lock, then release the lock before I/O or callbacks. The pinned [accept implementation](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/third_party/rust/std/src/net/socket.rt) requests close-on-exec, not nonblocking mode, for accepted sockets. Queue time counts against the total request-read budget. Each exchange closes its own socket by dropping the [owned descriptor](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/third_party/rust/std/src/os/fd/owned.rt).
+Each accepted connection holds one of `workers + queue_capacity` slots until its last response. It holds a worker only from the first byte of a request to the end of the response, so connections that wait for a request leave the workers free. One acceptor owns the nonblocking listener. It timestamps each accepted socket and gives it a slot, or closes it immediately when every slot is in use, without parsing or sending a 503. At most one extra socket is being admitted beyond the slots; the kernel listen backlog is separate. The pinned [accept implementation](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/third_party/rust/std/src/net/socket.rt) requests close-on-exec, not nonblocking mode, for accepted sockets.
 
-Set the one-way stop flag to end admission. The idle acceptor polls about every 10 ms; admission racing with stop can enqueue one more socket. At the transition to draining, the acceptor excludes dequeues, closes the listener, publishes a monotonic cutoff and wakes workers. Workers may take queued sockets strictly before the cutoff; leftovers are closed without waiting for active handlers. Scheduling may delay disposal. Zero drain time permits no new dequeue after the transition. A fatal accept closes the queue to new dequeues before releasing the listener. Accept and worker startup failures skip drain, wake started workers, wait for them, and return the error.
+The workers wait on one shared `epoll` instance. Each waiting socket has a one-shot registration, so bytes or a close reach exactly one worker. That worker owns the socket until the response is complete, then closes it or returns it to its slot and rearms the registration. A report names the slot and its turn; a worker ignores a report whose turn has passed, so a late report cannot reach the next connection of a slot. Ready requests start in the order in which they become readable, not in the order in which connections were accepted. Requests on one connection never overlap, but different workers can serve them.
+
+Partially received requests, synchronous callbacks and blocked writes still occupy workers. The time from accept to the first byte, including any wait for a worker, counts against the first request's read budget. The acceptor checks the deadlines of waiting connections about every 10 ms. Each socket closes by dropping its [owned descriptor](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/library/third_party/rust/std/src/os/fd/owned.rt).
+
+Set the one-way stop flag to end admission. The idle acceptor polls about every 10 ms; admission racing with stop can add one more socket. At the transition to draining, the acceptor excludes first requests, closes the listener and publishes a monotonic cutoff. A first request can start strictly before the cutoff; connections without one are then closed without waiting for active handlers. A silent connection can therefore delay the return until the cutoff or its idle timeout. Connections that wait for a follow-up close at once. Scheduling may delay disposal. Zero drain time permits no first request after the transition. A fatal accept excludes first requests before releasing the listener. Accept, readiness and worker startup failures skip drain, wake started workers, wait for them, and return the error.
 
 The cutoff is **not** a deadline for returning from `run_concurrent`. An exchange already taken by a worker keeps its I/O deadlines, and synchronous callbacks must return before shutdown completes. A panic aborts the process. Fang installs no signal handler and does not change the process signal mask. Applications using Rattle's `Signals::new` must register before the first thread spawn attempt, including any call that starts Fang workers.
 
 ### Persistent connections
 
-`Server::bind_with_keep_alive(address, config, max_requests)` opts into reuse for either run mode. The cap must be 2–100 inclusive; invalid settings fail before bind. A serial server or concurrent worker remains occupied while its connection waits for another request. All `serve_one*` functions and `Server::bind` retain close-after-one behavior.
+`Server::bind_with_keep_alive(address, config, max_requests)` opts into reuse for either run mode. The cap must be 2–100 inclusive; invalid settings fail before bind. A serial server remains occupied while its connection waits for another request. On a concurrent server the waiting connection occupies [a slot, not a worker](#bounded-concurrent-server). All `serve_one*` functions and `Server::bind` retain close-after-one behavior.
 
 HTTP/1.1 permits reuse by default. HTTP/1.0 requires an explicit `keep-alive` token in `Connection`. All field lines contribute comma-separated, case-insensitive tokens; `close` wins. Malformed tokens disable reuse. `Proxy-Connection` does not participate. For a reusable response Fang omits `Connection` in HTTP/1.1 and sends `Connection: keep-alive` in HTTP/1.0. The final permitted response sends `Connection: close`.
 
 The connection retains at most 1,024 bytes of read-ahead. Fang consumes exactly the declared length or the complete bounded chunk framing. It finishes writing that response before parsing or dispatching buffered bytes as a new request. Each message has fresh request, routing, and callback state. HEAD and 204 never contribute payload bytes. Parse and body errors, callback errors (even with a customized error response), invalid drafts, and I/O failures end reuse. Already-written bytes cannot be retracted.
 
-Request one spends its read budget from accept, including queue time. After a response, the idle timeout bounds waiting for the first bytes of the next message. Its read budget starts when bytes are available to process; each subsequent read also has an inactivity bound. Read and write progress do not reset total budgets. Each response starts a new write budget after preparation. A stop or fatal admission transition prevents new follow-up admissions but does not interrupt an admitted callback or blocking read.
+Request one spends its read budget from accept, including any wait for a worker. After a response, the idle timeout bounds waiting for the first bytes of the next message. On a concurrent server, a follow-up that arrives in time can then wait for a worker for one more read timeout. Its read budget starts when bytes are available to process; each subsequent read also has an inactivity bound. Read and write progress do not reset total budgets. Each response starts a new write budget after preparation. A stop or fatal admission transition prevents new follow-up admissions but does not interrupt an admitted callback or blocking read.
 
-When a persistent connection ends after any completed response write, Fang shuts down the write side and discards, without parsing, up to 64 KiB of unread socket data. If the final write completes after its deadline, the response is complete but the connection cannot be reused. Cancellation and failures while receiving a follow-up also take this close path. Discard stops at peer EOF, a read failure, or a total budget of 100 ms (less if the idle timeout is shorter). This gives a peer a chance to receive the final response and FIN without leaving a worker indefinitely draining input; it does not guarantee delivery after a transport failure or an unbounded pipeline.
+When a persistent connection ends after any completed response write, Fang shuts down the write side and discards, without parsing, up to 64 KiB of unread socket data. If the final write completes after its deadline, the response is complete but the connection cannot be reused. Cancellation and failures while receiving a follow-up also take this close path. Discard stops at peer EOF, a read failure, or a total budget of 100 ms (less if the idle timeout is shorter). This gives a peer a chance to receive the final response and FIN without leaving a serial server indefinitely draining input; it does not guarantee delivery after a transport failure or an unbounded pipeline. On a concurrent server the acceptor discards the data, so no worker waits. These answered connections use only free slots: a new connection takes the place of the oldest one.
 
 ### Response metadata
 
@@ -166,6 +207,10 @@ There is no asynchronous queue or compression. Writes block on the socket; `flus
 `JsonFieldError::NotObject` means the root is not an object. `TooManyFields` means it contains more than 32 member occurrences, regardless of earlier matches or duplicates. Nested members do not count. Within the limit, `DuplicateField` means the requested decoded name occurs more than once; duplicates of other names do not affect lookup. `Invalid` is reserved for an inconsistent scanner result or range. Malformed input and invalid UTF-8 are rejected by `parse`, not by field lookup.
 
 Each call scans the document again in linear time with a fixed delimiter stack and no heap allocation. It does not copy or revalidate the returned slice. Handlers choose which fields to require, how to check their types and values, and what to return on failure. There is no typed object codec or schema binding.
+
+`JsonText::field_i64(name)` applies the same lookup and converts the value to `i64`, from -9,223,372,036,854,775,808 through 9,223,372,036,854,775,807. An absent member returns `Ok(None)`; JSON `null` does not. Only an optional minus sign followed by digits is an integer. Any fraction or exponent is rejected, even when the number is whole, so `1.0` and `1e3` fail and nothing is rounded. `-0` returns 0.
+
+`JsonIntegerError` carries no input. `Lookup` wraps any `JsonFieldError`, including duplicates, and takes precedence over the value's type. `NotNumber` means the value is a string, boolean, `null`, array or object. `NotInteger` means a number has a fraction or exponent; it takes precedence over `OutOfRange`, however many digits come first. Conversion rescans the value in linear time without heap allocation.
 
 ### REST consumer example
 

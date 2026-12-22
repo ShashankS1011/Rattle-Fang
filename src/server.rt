@@ -68,13 +68,16 @@ impl ServerConfig {
     }
 }
 
-/// Limits for opt-in concurrent serving. Zero drain time discards queued work.
+/// Limits for opt-in concurrent serving. Zero drain time closes every connection
+/// whose first request has not started.
 pub struct ConcurrentConfig {
     /// Fixed worker count, 1..=64.
     pub workers: usize,
-    /// Maximum accepted sockets waiting for a worker, 1..=1024.
+    /// Connection slots beyond the worker count, 1..=1024. A connection that waits
+    /// for its first or next request holds a slot, not a worker.
     pub queue_capacity: usize,
-    /// Time after observed stop during which queued exchanges may start (at most 24 hours).
+    /// Time after observed stop during which accepted connections may start their
+    /// first request (at most 24 hours).
     pub drain_timeout: Duration,
 }
 
@@ -93,8 +96,9 @@ impl Server {
     }
 
     /// Permit 2..=100 requests per connection, completing each response before
-    /// dispatching the next request. Idle connections occupy the serving worker
-    /// until activity, peer close, or the configured idle timeout.
+    /// dispatching the next request. An idle connection occupies a serial server,
+    /// or one slot of a concurrent one, until activity, peer close, or the
+    /// configured idle timeout.
     pub fn bind_with_keep_alive<A: ToSocketAddrs>(address: A, config: ServerConfig, max_requests: usize) -> io::Result<Self> {
         if max_requests < 2 || max_requests > MAX_REQUESTS { return Err(io::ErrorKind::InvalidInput.into()); }
         Self::bind_limited(address, config, max_requests)
@@ -126,12 +130,13 @@ impl Server {
         self.serve(Service::Compiled(router), stop)
     }
 
-    /// Run a compiled router on fixed scoped workers. A full queue closes the
-    /// newly accepted socket without parsing it. Queue time uses the read budget.
+    /// Run a compiled router on fixed scoped workers. Waiting connections hold
+    /// slots, not workers. Without a free slot the newly accepted socket closes
+    /// unparsed. A wait for a worker uses the read budget.
     /// Uses the same one-way stop flag and idle polling interval as `run`.
-    /// On stop the listener closes before queued work drains. At the cutoff
+    /// On stop the listener closes before accepted connections drain. At the cutoff
     /// unstarted exchanges are dropped; in-flight callbacks must still return.
-    /// Spawn, accept and idle-wait failures discard queued work and join started workers.
+    /// Spawn, accept and wait failures close waiting connections and join started workers.
     pub fn run_concurrent(self, router: &Router, stop: &AtomicBool, limits: ConcurrentConfig) -> io::Result<()> {
         let Server { listener, config, max_requests } = self;
         // The accept closure owns the descriptor until admit finishes waiting.

@@ -8,6 +8,7 @@ mod context;
 mod cors;
 mod html;
 mod json;
+mod mime;
 mod pool;
 mod protocol;
 mod readiness;
@@ -22,8 +23,9 @@ pub use crate::app::App;
 pub use crate::context::{ApplicationError, RequestValues, RequestValuesError};
 pub use crate::cors::Cors;
 pub use crate::html::escape_html_text;
-pub use crate::json::{quote_json_string, JsonError, JsonFieldError, JsonText};
-pub use crate::protocol::{Request, Response, Status};
+pub use crate::mime::mime_type_for_name;
+pub use crate::json::{quote_json_string, JsonError, JsonFieldError, JsonIntegerError, JsonText};
+pub use crate::protocol::{QueryIntegerError, Request, Response, Status};
 pub use crate::referrer_policy::ReferrerPolicy;
 pub use crate::routing::{ContextLayer, ContextMiddleware, ContextPostMiddleware, ErrorClass, ErrorHandlers,
     ErrorPolicy, MissPolicy, Middleware, RequestError, Route, RouteGroup, Router, RouterBuilder};
@@ -255,7 +257,7 @@ fn response_wire<F: Fn() -> bool>(decision: Progress, service: &Service, respons
 }
 
 // Send FIN after the complete response, before closing with unread input.
-// Never interpret discarded bytes or let a non-closing peer retain the worker.
+// Never interpret discarded bytes or let a non-closing peer retain the serial server.
 fn staged_close(stream: &mut TcpStream, config: &ServerConfig, scratch: &mut [u8]) -> Option<()> {
     staged_close_with_clock(stream, config, scratch, || Instant::try_now().ok())
 }
