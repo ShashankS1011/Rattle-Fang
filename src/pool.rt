@@ -5,7 +5,7 @@
 
 use crate::readiness::{self, Readiness, BELL};
 use crate::server::ServerConfig;
-use crate::{close_budget, discard_unread, exchange_message, Input, Service, CLOSE_DRAIN_BYTES};
+use crate::{close_budget, discard_unread, exchange_message, Input, Next, Service, CLOSE_DRAIN_BYTES};
 use std::collections::VecDeque;
 use std::io;
 use std::mem;
@@ -199,11 +199,15 @@ impl<'a> Pool<'a> {
         loop {
             let served = lease.connection.served;
             let start = lease.connection.since;
-            let reuse = exchange_message(&mut lease.connection.stream, input, start, &self.service, self.config,
+            let next = exchange_message(&mut lease.connection.stream, input, start, &self.service, self.config,
                 served != 0, served + 1 < self.max_requests, &|| self.may_continue());
-            let Some(reuse) = reuse else { return self.finish(lease) };
+            let Some(next) = next else { return self.finish(lease) };
             lease.connection.served = served + 1;
-            if !reuse { return self.finish(lease); }
+            match next {
+                Next::Request => (),
+                Next::Close => return self.release(lease),
+                Next::StagedClose => return self.finish(lease),
+            }
             if input.next == input.end {
                 let Ok(now) = Instant::try_now() else { return self.finish(lease) };
                 lease.connection.since = now;

@@ -155,10 +155,9 @@ fn exchange_bounded<F: Fn() -> bool>(mut stream: TcpStream, start: Instant, serv
     for index in 0..max_requests {
         match exchange_message(&mut stream, &mut input, start, service, config, index != 0,
             index + 1 < max_requests, &may_continue) {
-            Some(reuse) => {
-                wrote = true;
-                if !reuse { break; }
-            }
+            Some(Next::Request) => wrote = true,
+            Some(Next::Close) => return result,
+            Some(Next::StagedClose) => { wrote = true; break; }
             None => { result = None; break; }
         }
     }
@@ -166,8 +165,16 @@ fn exchange_bounded<F: Fn() -> bool>(mut stream: TcpStream, start: Instant, serv
     result
 }
 
+/// What a connection does after a completely written response.
+enum Next {
+    Request,
+    /// The client sends nothing more, so closing cannot reset the response.
+    Close,
+    StagedClose,
+}
+
 fn exchange_message<F: Fn() -> bool>(stream: &mut TcpStream, input: &mut Input, mut start: Instant,
-    service: &Service, config: &ServerConfig, followup: bool, below_cap: bool, may_continue: &F) -> Option<bool> {
+    service: &Service, config: &ServerConfig, followup: bool, below_cap: bool, may_continue: &F) -> Option<Next> {
     if followup {
         if !may_continue() { return None; }
         if input.next == input.end {
@@ -183,28 +190,34 @@ fn exchange_message<F: Fn() -> bool>(stream: &mut TcpStream, input: &mut Input, 
     remaining(start, config.read_timeout, config.idle_timeout)?;
     if followup && !may_continue() { return None; }
     match response_wire(decision, service, config.response_body_limit, || below_cap && may_continue())? {
-        Wire::Buffered(wire, reuse) => {
+        Wire::Buffered(wire, next) => {
             let write_start = Instant::try_now().ok()?;
-            write_response(stream, &wire, reuse, || remaining(write_start, config.write_timeout, config.write_timeout))
+            let reuse = write_response(stream, &wire, matches!(next, Next::Request),
+                || remaining(write_start, config.write_timeout, config.write_timeout))?;
+            if reuse { return Some(Next::Request); }
+            // Closing with unread bytes would reset the response.
+            let may_close = matches!(next, Next::Close) && input.next == input.end && !readiness::is_readable(stream);
+            Some(if may_close { Next::Close } else { Next::StagedClose })
         }
         Wire::Stream(head, is_head, producer) => {
             stream::send(stream, &head, is_head, producer, config)?;
-            Some(false)
+            Some(Next::StagedClose)
         }
     }
 }
 
 enum Wire {
-    Buffered(Vec<u8>, bool),
+    Buffered(Vec<u8>, Next),
     Stream(Vec<u8>, bool, protocol::Producer),
 }
 
 fn response_wire<F: Fn() -> bool>(decision: Progress, service: &Service, response_body_limit: usize,
     may_reuse: F) -> Option<Wire> {
     use crate::routing::Outcome;
-    let mut reuse = false;
+    let mut next = Next::StagedClose;
     let wire = match decision {
         Progress::Complete(version, mut request) => {
+            if request.is_last() { next = Next::Close; }
             let result = match service {
                 Service::Exact(routes, chain) => Some(routing::dispatch(routes, chain, &request, response_body_limit).map(Outcome::Normal)),
                 Service::Compiled(router) => Some(router.dispatch(&mut request, response_body_limit)),
@@ -225,7 +238,8 @@ fn response_wire<F: Fn() -> bool>(decision: Progress, service: &Service, respons
                             return Some(Wire::Stream(head, is_head, producer));
                         }
                     } else {
-                        reuse = normal && may_reuse() && request.permits_reuse(version);
+                        let reuse = normal && may_reuse() && request.permits_reuse(version);
+                        if reuse { next = Next::Request; }
                         protocol::handler_response(version, &response, request.method(), reuse)
                     }
                 }
@@ -237,7 +251,7 @@ fn response_wire<F: Fn() -> bool>(decision: Progress, service: &Service, respons
         Progress::Unsupported(is_head) => protocol::unsupported(is_head),
         Progress::More => return None,
     }?;
-    Some(Wire::Buffered(wire, reuse))
+    Some(Wire::Buffered(wire, next))
 }
 
 // Send FIN after the complete response, before closing with unread input.
@@ -309,6 +323,34 @@ fn complete_but_late_write_is_terminal_not_incomplete() {
     let mut wire = Vec::new();
     client.read_to_end(&mut wire).unwrap();
     assert_eq!(wire.as_slice(), b"y");
+}
+
+#[test]
+fn only_a_silent_client_that_announced_its_last_request_is_closed_at_once() {
+    let config = ServerConfig::default();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    // The last flag marks bytes that arrive after the request was received.
+    let cases: &[(&[u8], bool, bool)] = &[
+        (b"GET / HTTP/1.1\r\nHost:x\r\nConnection: close\r\n\r\n", false, true),
+        (b"GET / HTTP/1.1\r\nHost:x\r\nConnection: close\r\n\r\nGET ", false, false),
+        (b"GET / HTTP/1.1\r\nHost:x\r\nConnection: close\r\n\r\n", true, false),
+        (b"GET / HTTP/1.0\r\n\r\n", false, false),
+        (b"GET /%0 HTTP/1.1\r\nHost:x\r\nConnection: close\r\n\r\n", false, false),
+    ];
+    for &(request, has_late_bytes, expected) in cases {
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        client.write_all(request).unwrap();
+        let mut input = Input { bytes: [0; 1024], next: 0, end: 0 };
+        let next = exchange_message(&mut stream, &mut input, Instant::now(), &Service::Exact(&[], &[]), &config,
+            false, true, &|| {
+                let mut writer = &client;
+                if has_late_bytes { writer.write_all(b"GET ").unwrap(); }
+                true
+            }).unwrap();
+        assert_eq!(matches!(next, Next::Close), expected);
+        assert_eq!(matches!(next, Next::StagedClose), !expected);
+    }
 }
 
 #[test]
