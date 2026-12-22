@@ -16,6 +16,7 @@ The [official documentation website](https://hvckfy.github.io/Rattle-Fang/) pres
 | [Manual batch diagnostics](../benchmarks/diagnostics.md) | Hosted diagnostic matrix and interpretation of batch and connection-lifecycle timing. |
 | [Design direction](DESIGN.md) | Planned purpose, target qualities, feature areas, and non-goals. |
 | [URL-encoded form input](FORM_INPUT.md) | Proposed, planned FANG-025 contract for bounded form-body decoding. |
+| [Choosing between HTTP statuses and application errors](ERROR_HANDLING.md) | Decision guide for mapping expected client errors, internal failures, redaction, and 401 challenges. |
 | [Project standards](../AGENTS.md) | Engineering, review, and CI standards. |
 | [Contributor guide](../CONTRIBUTING.md) | Branch, commit, pull request, and merge workflow. |
 
