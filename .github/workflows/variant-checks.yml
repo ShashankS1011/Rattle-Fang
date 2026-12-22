@@ -15,9 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: readiness, part: root, revision: 57e60c55fdbe01622b04c633ac11d596efb34ce9}
-          - {name: readiness, part: consumer, revision: 57e60c55fdbe01622b04c633ac11d596efb34ce9}
-          - {name: admission, part: root, revision: 30965bdf0ae5c58d8a3ac3d648c0f69d4b5e5213}
+          - {name: readiness, part: root, revision: debcbdab402a5e5672408f8f59f199d1116b3c4b}
+          - {name: direct-close, part: root, revision: f9d18bd9dd296cbd8b5f2853f21228fab2a8719b}
+          - {name: direct-close, part: consumer, revision: f9d18bd9dd296cbd8b5f2853f21228fab2a8719b}
+          - {name: shared-listener, part: library, revision: 62f67179c8312e44192b06d3ac8b969184847f8b}
     name: ${{ matrix.name }} ${{ matrix.part }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -30,8 +31,15 @@ jobs:
           sources: 'true'
           swap-gb: '16'
           cache-proofs: 'false'
+      - name: Restore the standard library proofs checked on master
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/rattle-proofs
+          key: rattle-proofs-v1-${{ env.RATTLE_COMMIT }}-${{ hashFiles('.bazelversion') }}
+      - name: Let Bazel reuse the restored proofs
+        run: echo "build --disk_cache=$HOME/.cache/rattle-proofs" >> ~/.bazelrc
       - name: Build Fang with proofs
-        if: matrix.part == 'root'
+        if: matrix.part != 'consumer'
         run: bazel build --override_module="rattle=$RATTLE_WORKSPACE" --sandbox_default_allow_network=false //:fang
       - name: Test protocol and loopback exchanges
         if: matrix.part == 'root'
