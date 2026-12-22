@@ -38,6 +38,21 @@ MUTATIONS = [
     ("a partial write starts over", LIB,
      "stream.write(&wire[offset..])", "stream.write(wire)",
      "a_full_send_buffer_does_not_change_the_response"),
+    ("an incomplete follow-up outlives the drain", POOL,
+     "served == 0 || self.may_start()", "true",
+     "an_incomplete_followup_ends_with_the_drain"),
+    ("a worker rests without looking", POOL,
+     "            if ready.is_some() { return Ok(ready); }\n", "",
+     "a_worker_looks_for_a_ready_report_before_it_rests"),
+    ("workers take turns although each has a CPU", POOL,
+     "watch.watchers + watch.resting < spare", "watch.watchers + watch.resting <= spare",
+     "workers_take_turns_only_while_more_are_busy_than_cpus"),
+    ("resting workers count as busy", POOL,
+     "watch.watchers + watch.resting < spare", "watch.watchers < spare",
+     "workers_take_turns_only_while_more_are_busy_than_cpus"),
+    ("workers never take turns", POOL,
+     "watch.watchers + watch.resting < spare", "watch.watchers + watch.resting + 64 < spare",
+     "workers_take_turns_only_while_more_are_busy_than_cpus"),
 ]
 
 

@@ -15,8 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: reviewed, part: root, revision: 0733c60c93a29e657d189bc4b760fb5cfcbb179f}
-          - {name: reviewed, part: consumer, revision: 0733c60c93a29e657d189bc4b760fb5cfcbb179f}
+          - {name: reviewed, part: root, revision: 760ea0fda6946c27d5105e948f9ba6d587ea3963}
+          - {name: reviewed, part: consumer, revision: 760ea0fda6946c27d5105e948f9ba6d587ea3963}
     name: ${{ matrix.name }} ${{ matrix.part }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -63,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: 0733c60c93a29e657d189bc4b760fb5cfcbb179f
+          ref: 760ea0fda6946c27d5105e948f9ba6d587ea3963
           persist-credentials: false
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
