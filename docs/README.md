@@ -17,6 +17,7 @@ The [official documentation website](https://hvckfy.github.io/Rattle-Fang/) pres
 | [Design direction](DESIGN.md) | Planned purpose, target qualities, feature areas, and non-goals. |
 | [URL-encoded form input](FORM_INPUT.md) | Proposed, planned FANG-025 contract for bounded form-body decoding. |
 | [In-memory attachments](ATTACHMENT.md) | Recipe and specification for returning in-memory attachment responses. |
+| [Middleware order in route groups](ROUTE_GROUPS.md) | Tracing middleware execution order and short-circuiting in route groups. |
 | [Project standards](../AGENTS.md) | Engineering, review, and CI standards. |
 | [Contributor guide](../CONTRIBUTING.md) | Branch, commit, pull request, and merge workflow. |
 
