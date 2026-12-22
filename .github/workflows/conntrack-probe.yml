@@ -34,7 +34,7 @@ jobs:
             net.netfilter.nf_conntrack_tcp_timeout_time_wait net.ipv4.tcp_max_tw_buckets net.ipv4.ip_local_port_range \
             net.core.somaxconn net.ipv4.tcp_tw_reuse || true
           sudo iptables-save | head -60 || true
-      - name: Open 1.5 million connections with and without connection tracking
+      - name: Fill the connection tracking table
         run: |
           cat > "$RUNNER_TEMP/fill.sh" <<'SCRIPT'
           ulimit -n
@@ -62,11 +62,13 @@ jobs:
             rm "$RUNNER_TEMP/control"
           done
           SCRIPT
-          echo "== runner namespace"
-          bash "$RUNNER_TEMP/fill.sh" 24
-          sudo dmesg | grep -i conntrack | tail -5 || true
-          echo "== separate namespace"
+          echo "== runner namespace, limit of the failed run"
+          sudo sysctl -w net.netfilter.nf_conntrack_max=262144
+          bash "$RUNNER_TEMP/fill.sh" 21
+          sudo dmesg | grep -i conntrack | tail -3 || true
+          echo "== separate namespace, same limit"
           sudo ip netns add latency
           sudo ip -n latency link set lo up
-          sudo --preserve-env nsenter --net=/run/netns/latency --setuid "$(id -u)" --setgid "$(id -g)" \
-            env "PATH=$PATH" "HOME=$HOME" bash "$RUNNER_TEMP/fill.sh" 24
+          sudo --preserve-env bash -c 'ulimit -n "$1"; shift; exec "$@"' - "$(ulimit -n)" \
+            nsenter --net=/run/netns/latency --setuid "$(id -u)" --setgid "$(id -g)" \
+            env "PATH=$PATH" "HOME=$HOME" bash -c 'id -un; ulimit -n; ip -o addr; go version; bash "$RUNNER_TEMP/fill.sh" 21'
