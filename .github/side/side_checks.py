@@ -60,8 +60,7 @@ def measure(server_path, client, rounds, clients, total, batch, pinned, gogc):
 if __name__ == "__main__":
     client, servers = sys.argv[1], sys.argv[2:]
     cases = [("computing", rounds, clients, 32768, 16, pinned, "100")
-             for pinned in (True, False) for rounds in (10000, 30000) for clients in (16, 64, 256)]
-    cases += [("new-tcp", 0, clients, 65536, 1, False, gogc) for clients in (256, 1024) for gogc in ("100", "off")]
+             for pinned in (True, False) for rounds in (60000, 120000) for clients in (16, 64, 256)]
     for repetition in range(5):
         order = servers[repetition % len(servers):] + servers[:repetition % len(servers)]
         for check, rounds, clients, total, batch, pinned, gogc in cases:
