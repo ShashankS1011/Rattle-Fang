@@ -8,7 +8,9 @@ mod context;
 mod cors;
 mod html;
 mod json;
+mod pool;
 mod protocol;
+mod readiness;
 mod referrer_policy;
 mod routing;
 mod server;
@@ -248,8 +250,15 @@ fn staged_close_with_clock<F: FnMut() -> Option<Instant>>(stream: &mut TcpStream
     scratch: &mut [u8], mut now: F) -> Option<()> {
     stream.shutdown(Shutdown::Write).ok()?;
     let start = now()?;
-    let budget = config.idle_timeout.min(Duration::from_millis(CLOSE_DRAIN_MILLIS));
-    let mut left = CLOSE_DRAIN_BYTES;
+    discard_unread(stream, start, close_budget(config), CLOSE_DRAIN_BYTES, scratch, now)
+}
+
+fn close_budget(config: &ServerConfig) -> Duration {
+    config.idle_timeout.min(Duration::from_millis(CLOSE_DRAIN_MILLIS))
+}
+
+fn discard_unread<F: FnMut() -> Option<Instant>>(stream: &mut TcpStream, start: Instant, budget: Duration,
+    mut left: usize, scratch: &mut [u8], mut now: F) -> Option<()> {
     while left != 0 {
         let elapsed = now()?.checked_duration_since(start)?;
         let Some(timeout) = budget_left(elapsed, budget, budget) else { break };
@@ -267,7 +276,13 @@ fn staged_close_with_clock<F: FnMut() -> Option<Instant>>(stream: &mut TcpStream
 // even if this was the first response and the head advertised persistence.
 fn write_response<F: FnMut() -> Option<Duration>>(stream: &mut TcpStream, wire: &[u8], reuse: bool,
     mut budget: F) -> Option<bool> {
-    let mut offset = 0;
+    // A response usually fits the send buffer, so only a full one needs a timeout.
+    budget()?;
+    let mut offset = match readiness::send(stream, wire) {
+        Ok(count) => count,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+        Err(_) => return None,
+    };
     while offset < wire.len() {
         stream.set_write_timeout(Some(budget()?)).ok()?;
         let n = stream.write(&wire[offset..]).ok()?;

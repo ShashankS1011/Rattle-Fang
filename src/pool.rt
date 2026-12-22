@@ -1,0 +1,449 @@
+//! Connections of a concurrent server and the workers that serve them.
+//!
+//! A connection that waits for a request holds a slot, not a worker. When bytes
+//! or a close arrive, the shared readiness set reports it to one worker.
+
+use crate::readiness::{self, Readiness, BELL};
+use crate::server::ServerConfig;
+use crate::{close_budget, discard_unread, exchange_message, Input, Service, CLOSE_DRAIN_BYTES};
+use std::collections::VecDeque;
+use std::io;
+use std::mem;
+use std::net::{Shutdown, TcpStream};
+use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const TICK_MILLIS: u64 = 10;
+
+struct Connection {
+    stream: TcpStream,
+    /// Accept time, then the end of the latest response.
+    since: Instant,
+    /// Bytes of the first request have arrived at a worker.
+    started: bool,
+    /// Completed responses.
+    served: usize,
+    registered: bool,
+}
+
+/// Keeps a connection while it waits and no thread owns it.
+struct Slot {
+    /// Tells a report about this connection from a late one about an earlier connection.
+    turn: u32,
+    parked: Option<Connection>,
+}
+
+/// A connection that one thread owns, and the slot that it holds.
+struct Lease {
+    index: usize,
+    turn: u32,
+    connection: Connection,
+}
+
+/// An answered connection whose peer may still be reading the response.
+struct Linger {
+    stream: TcpStream,
+    since: Instant,
+    /// Bytes that may still be discarded.
+    left: usize,
+}
+
+/// Answered connections use the room that waiting and active ones leave, so there
+/// are never more of them than free slots.
+struct Room {
+    free: Vec<usize>,
+    lingering: VecDeque<Linger>,
+}
+
+pub(super) struct Pool<'a> {
+    readiness: Readiness,
+    /// Held while the listener is released. Then the end of the drain, or None after a failure.
+    gate: Mutex<Option<Instant>>,
+    /// False once admission ends.
+    open: AtomicBool,
+    /// True once parked connections are closed for good.
+    closed: AtomicBool,
+    /// Accepted connections whose first request has not started.
+    waiting: AtomicUsize,
+    slots: Vec<Mutex<Slot>>,
+    room: Mutex<Room>,
+    /// A worker could not wait for readiness.
+    failure: Mutex<Option<io::Error>>,
+    service: Service<'a>,
+    config: &'a ServerConfig,
+    stop: &'a AtomicBool,
+    max_requests: usize,
+}
+
+impl<'a> Pool<'a> {
+    pub(super) fn new(capacity: usize, service: Service<'a>, config: &'a ServerConfig, stop: &'a AtomicBool,
+        max_requests: usize) -> io::Result<Self> {
+        let mut slots = Vec::with_capacity(capacity);
+        let mut free = Vec::with_capacity(capacity);
+        for index in 0..capacity {
+            slots.push(Mutex::new(Slot { turn: 0, parked: None }));
+            free.push(index);
+        }
+        Ok(Self {
+            readiness: Readiness::new()?,
+            gate: Mutex::new(None),
+            open: AtomicBool::new(true),
+            closed: AtomicBool::new(false),
+            waiting: AtomicUsize::new(0),
+            slots,
+            room: Mutex::new(Room { free, lingering: VecDeque::new() }),
+            failure: Mutex::new(None),
+            service,
+            config,
+            stop,
+            max_requests,
+        })
+    }
+
+    /// Serve ready connections until `close`.
+    pub(super) fn work(&self) {
+        let mut input = Input { bytes: [0; 1024], next: 0, end: 0 };
+        while self.step(&mut input) {}
+    }
+
+    /// Wait for one report and act on it. False means that this worker is done.
+    pub(super) fn step(&self, input: &mut Input) -> bool {
+        match self.readiness.wait() {
+            Ok(Some(BELL)) => return false,
+            Ok(Some(token)) => {
+                let claimed = self.claim(token);
+                if let Some(lease) = claimed { self.serve(lease, input); }
+            }
+            Ok(None) => (),
+            Err(error) => {
+                *self.failure.lock().unwrap() = Some(error);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Take a connection from the acceptor. Without a free slot it closes here, unparsed.
+    pub(super) fn admit(&self, stream: TcpStream, now: Instant) {
+        let taken = self.take_slot();
+        let Some((index, evicted)) = taken else { return };
+        drop(evicted);
+        let turn = self.slots[index].lock().unwrap().turn;
+        self.waiting.fetch_add(1, Ordering::AcqRel);
+        self.park(Lease {
+            index,
+            turn,
+            connection: Connection { stream, since: now, started: false, served: 0, registered: false },
+        });
+    }
+
+    /// A free slot, and the answered connection that gives way to its new owner.
+    fn take_slot(&self) -> Option<(usize, Option<Linger>)> {
+        let mut room = self.room.lock().unwrap();
+        let index = room.free.pop()?;
+        let evicted = if room.lingering.len() > room.free.len() { room.lingering.pop_front() } else { None };
+        Some((index, evicted))
+    }
+
+    fn claim(&self, token: u64) -> Option<Lease> {
+        let index = (token & 0xffff_ffff) as usize;
+        let mut slot = self.slots.get(index)?.lock().unwrap();
+        let turn = slot.turn;
+        if turn != (token >> 32) as u32 { return None; }
+        let connection = slot.parked.take()?;
+        Some(Lease { index, turn, connection })
+    }
+
+    /// Give up a connection until its peer sends or closes.
+    fn park(&self, lease: Lease) {
+        let Lease { index, turn, mut connection } = lease;
+        let fd = connection.stream.as_raw_fd();
+        let token = (u64::from(turn) << 32) | index as u64;
+        let mut slot = self.slots[index].lock().unwrap();
+        // Holding the slot keeps the descriptor open until its report is armed,
+        // and keeps a worker that gets the report from finding an empty slot.
+        if !self.closed.load(Ordering::Acquire) {
+            let armed = if connection.registered { self.readiness.arm(fd, token) } else { self.readiness.add(fd, token) };
+            if armed.is_ok() {
+                connection.registered = true;
+                slot.parked = Some(connection);
+                return;
+            }
+        }
+        drop(slot);
+        self.finish(Lease { index, turn, connection });
+    }
+
+    fn serve(&self, mut lease: Lease, input: &mut Input) {
+        let may_serve = if lease.connection.started { self.may_continue() } else { self.may_start() };
+        if !may_serve { return self.finish(lease); }
+        input.next = 0;
+        input.end = match readiness::receive(&lease.connection.stream, &mut input.bytes) {
+            Ok(0) => return self.release(lease),
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return self.park(lease),
+            Err(_) => return self.release(lease),
+        };
+        if !lease.connection.started {
+            lease.connection.started = true;
+            self.waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+        self.exchange(lease, input);
+    }
+
+    /// Answer every request that is already buffered.
+    fn exchange(&self, mut lease: Lease, input: &mut Input) {
+        loop {
+            let served = lease.connection.served;
+            let start = lease.connection.since;
+            let reuse = exchange_message(&mut lease.connection.stream, input, start, &self.service, self.config,
+                served != 0, served + 1 < self.max_requests, &|| self.may_continue());
+            let Some(reuse) = reuse else { return self.finish(lease) };
+            lease.connection.served = served + 1;
+            if !reuse { return self.finish(lease); }
+            if input.next == input.end {
+                let Ok(now) = Instant::try_now() else { return self.finish(lease) };
+                lease.connection.since = now;
+                return self.park(lease);
+            }
+        }
+    }
+
+    fn may_continue(&self) -> bool {
+        self.open.load(Ordering::Acquire) && !self.stop.load(Ordering::Acquire)
+    }
+
+    /// Whether an accepted connection may start its first request.
+    fn may_start(&self) -> bool {
+        if self.open.load(Ordering::Acquire) { return true; }
+        // This waits until the listener is released.
+        let end = *self.gate.lock().unwrap();
+        match (end, Instant::try_now()) {
+            (Some(end), Ok(now)) => now < end,
+            _ => false,
+        }
+    }
+
+    /// Close a connection that needs no further attention.
+    fn release(&self, lease: Lease) {
+        let Lease { index, turn, connection } = lease;
+        if !connection.started { self.waiting.fetch_sub(1, Ordering::AcqRel); }
+        drop(connection);
+        self.retire(index, turn);
+        self.room.lock().unwrap().free.push(index);
+    }
+
+    /// Ignore every later report about the connection that leaves this slot.
+    fn retire(&self, index: usize, turn: u32) {
+        self.slots[index].lock().unwrap().turn = turn.wrapping_add(1);
+    }
+
+    /// End a connection without waiting for its peer.
+    fn finish(&self, lease: Lease) {
+        if !self.lingers(&lease.connection) { return self.release(lease); }
+        let Lease { index, turn, connection } = lease;
+        let parted = part(connection);
+        self.retire(index, turn);
+        let mut room = self.room.lock().unwrap();
+        room.free.push(index);
+        let Some(linger) = parted else { return };
+        if !self.closed.load(Ordering::Acquire) {
+            room.lingering.push_back(linger);
+            return;
+        }
+        drop(room);
+        // The sweep has ended, so this worker waits for the peer itself.
+        self.see_off(linger);
+    }
+
+    /// A single-request server closes at once. So does a connection without a response.
+    fn lingers(&self, connection: &Connection) -> bool {
+        self.max_requests > 1 && connection.served != 0
+    }
+
+    fn see_off(&self, mut linger: Linger) {
+        let _ = discard_unread(&mut linger.stream, linger.since, close_budget(self.config), linger.left,
+            &mut [0; 1024], || Instant::try_now().ok());
+    }
+
+    /// Release the listener that `accept` owns. No accepted connection starts
+    /// meanwhile, and none starts at all after a failure.
+    pub(super) fn end_admission<F>(&self, accept: F, outcome: io::Result<()>, drain_timeout: Duration)
+        -> io::Result<Instant> {
+        let mut gate = self.gate.lock().unwrap();
+        self.open.store(false, Ordering::Release);
+        let deadline = outcome.and_then(|_| Instant::try_now()?.checked_add(drain_timeout)
+            .ok_or(io::ErrorKind::InvalidInput.into()));
+        drop(accept);
+        if let Ok(end) = &deadline { *gate = Some(*end); }
+        deadline
+    }
+
+    /// Wait until every accepted connection has started or ended, or until the drain ends.
+    pub(super) fn await_drain(&self, end: Instant) -> io::Result<()> {
+        loop {
+            let now = Instant::try_now()?;
+            self.sweep(now)?;
+            if self.waiting.load(Ordering::Acquire) == 0 || now >= end { return Ok(()); }
+            thread::try_sleep(end.duration_since(now).min(Duration::from_millis(TICK_MILLIS)))?;
+        }
+    }
+
+    /// Close every waiting connection and let the workers return.
+    pub(super) fn close(&self) {
+        self.open.store(false, Ordering::Release);
+        *self.gate.lock().unwrap() = None;
+        let mut lingering = {
+            let mut room = self.room.lock().unwrap();
+            self.closed.store(true, Ordering::Release);
+            mem::take(&mut room.lingering)
+        };
+        // The bell's counter is zero, so the kernel has no reason to refuse this.
+        let _ = self.readiness.ring();
+        for index in 0..self.slots.len() {
+            let parked = self.slots[index].lock().unwrap().parked.take();
+            let Some(connection) = parked else { continue };
+            if !self.lingers(&connection) { continue; }
+            if let Some(linger) = part(connection) { lingering.push_back(linger); }
+        }
+        // Every peer has its FIN, so these waits share one budget.
+        for linger in lingering { self.see_off(linger); }
+    }
+
+    /// Close connections that waited too long.
+    pub(super) fn sweep(&self, now: Instant) -> io::Result<()> {
+        let failure = self.failure.lock().unwrap().take();
+        if let Some(error) = failure { return Err(error); }
+        let vacant = self.room.lock().unwrap().free.len();
+        if vacant != self.slots.len() {
+            for index in 0..self.slots.len() {
+                let expired = self.expire(index, now);
+                if let Some(lease) = expired { self.finish(lease); }
+            }
+        }
+        self.reap(now);
+        Ok(())
+    }
+
+    fn expire(&self, index: usize, now: Instant) -> Option<Lease> {
+        let mut slot = self.slots[index].lock().unwrap();
+        let turn = slot.turn;
+        let is_over = match &slot.parked {
+            Some(connection) => self.is_over(connection, now),
+            None => false,
+        };
+        if !is_over { return None; }
+        let connection = slot.parked.take()?;
+        Some(Lease { index, turn, connection })
+    }
+
+    fn is_over(&self, connection: &Connection, now: Instant) -> bool {
+        if connection.started && !self.may_continue() { return true; }
+        let idle = self.config.idle_timeout;
+        let read = self.config.read_timeout;
+        // A request that arrived in time may wait for a worker for its read budget.
+        let limit = if connection.started { idle + read } else { read };
+        let waited = now.duration_since(connection.since);
+        waited >= limit || (waited >= idle && !readiness::is_readable(&connection.stream))
+    }
+
+    /// Let go of answered connections whose peer closed or used up its time.
+    fn reap(&self, now: Instant) {
+        let budget = close_budget(self.config);
+        let count = self.room.lock().unwrap().lingering.len();
+        for _ in 0..count {
+            let oldest = self.room.lock().unwrap().lingering.pop_front();
+            let Some(mut linger) = oldest else { return };
+            if linger.discard() && now.duration_since(linger.since) < budget {
+                self.room.lock().unwrap().lingering.push_back(linger);
+            }
+        }
+    }
+}
+
+/// Send FIN after the last response. None means that the socket is closed.
+fn part(connection: Connection) -> Option<Linger> {
+    connection.stream.shutdown(Shutdown::Write).ok()?;
+    let since = Instant::try_now().ok()?;
+    Some(Linger { stream: connection.stream, since, left: CLOSE_DRAIN_BYTES })
+}
+
+impl Linger {
+    /// Drop the bytes that have arrived. True means that the peer may send more.
+    fn discard(&mut self) -> bool {
+        let mut scratch = [0; 1024];
+        while self.left != 0 {
+            let size = scratch.len().min(self.left);
+            match readiness::receive(&self.stream, &mut scratch[..size]) {
+                Ok(0) => return false,
+                Ok(count) => self.left -= count,
+                Err(error) => return error.kind() == io::ErrorKind::WouldBlock,
+            }
+        }
+        false
+    }
+}
+
+#[test]
+fn fatal_release_excludes_first_requests() { probe_listener_release(true); }
+
+#[test]
+fn graceful_release_excludes_first_requests() { probe_listener_release(false); }
+
+#[cfg(test)]
+fn probe_listener_release(fatal: bool) {
+    use crate::server::{assert_unanswered, requested, wait_for_test_flag};
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::sync::TryLockError;
+
+    // Pause the listener's real destructor before the field closes so the
+    // worker probes admission at exactly that boundary.
+    struct ListenerProbe<'a> {
+        socket: TcpListener,
+        releasing: &'a AtomicBool,
+        attempted: &'a AtomicBool,
+    }
+    impl Drop for ListenerProbe<'_> {
+        fn drop(&mut self) {
+            assert!(self.socket.local_addr().is_ok());
+            self.releasing.store(true, Ordering::Release);
+            wait_for_test_flag(self.attempted);
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (mut client, stream) = requested(&listener);
+    let config = ServerConfig::default();
+    let stop = AtomicBool::new(false);
+    let pool = Pool::new(1, Service::Fixed, &config, &stop, 1).unwrap();
+    pool.admit(stream, Instant::now());
+    let releasing = AtomicBool::new(false);
+    let attempted = AtomicBool::new(false);
+    let probe = ListenerProbe { socket: listener, releasing: &releasing, attempted: &attempted };
+    let outcome = if fatal { Err(io::Error::from_raw_os_error(24)) } else { Ok(()) };
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            wait_for_test_flag(&releasing);
+            // A first request takes this lock once admission has ended. The destructor
+            // cannot return before this attempt, regardless of thread scheduling.
+            assert!(!pool.may_continue());
+            assert!(matches!(pool.gate.try_lock(), Err(TryLockError::WouldBlock)));
+            attempted.store(true, Ordering::Release);
+            assert!(pool.step(&mut Input { bytes: [0; 1024], next: 0, end: 0 }));
+            assert!(TcpListener::bind(address).is_ok());
+        });
+        let result = pool.end_admission(probe, outcome, Duration::from_secs(60));
+        if fatal { assert_eq!(result.unwrap_err().raw_os_error(), Some(24)); }
+        else { assert!(result.is_ok()); }
+        worker.join().unwrap();
+    });
+    if fatal { return assert_unanswered(&mut client); }
+    let mut wire = Vec::new();
+    client.read_to_end(&mut wire).unwrap();
+    assert!(wire.starts_with(b"HTTP/1.0 200 OK\r\n"));
+}
