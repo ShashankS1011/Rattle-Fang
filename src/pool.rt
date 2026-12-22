@@ -17,6 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const TICK_MILLIS: u64 = 10;
+/// A worker that was busy this long lets other workers run before its next report.
+const TURN_MICROS: u64 = 100;
 /// Workers that wait for reports at the same time. Every report wakes a waiting
 /// worker, although a busy one could often take it a moment later. With one
 /// watcher, every report on a quiet server would also need a handover.
@@ -115,18 +117,31 @@ impl<'a> Pool<'a> {
         })
     }
 
-    /// Serve ready connections until `close`.
-    pub(super) fn work(&self) {
+    /// Serve ready connections until `close`. `spare` counts the workers beyond the number of CPUs.
+    pub(super) fn work(&self, spare: usize) {
         let mut input = Input { bytes: [0; 1024], next: 0, end: 0 };
-        while self.step(&mut input) {}
+        let mut start = Instant::try_now().ok();
+        while self.step(&mut input) {
+            let is_over = match (start, Instant::try_now()) {
+                (Some(start), Ok(now)) => now.duration_since(start) >= Duration::from_micros(TURN_MICROS),
+                _ => true,
+            };
+            if !is_over { continue; }
+            // Nobody waits for this worker here. Later the kernel may stop it in the middle of a request.
+            if self.is_crowded(spare) { thread::yield_now(); }
+            start = Instant::try_now().ok();
+        }
     }
 
-    /// Wait for one report and act on it. False means that this worker is done.
+    /// Whether more workers are busy than there are CPUs.
+    fn is_crowded(&self, spare: usize) -> bool {
+        let watch = self.watch.lock().unwrap();
+        watch.watchers + watch.resting < spare
+    }
+
+    /// Take one report and act on it. False means that this worker is done.
     pub(super) fn step(&self, input: &mut Input) -> bool {
-        self.join_watch();
-        let report = self.readiness.wait();
-        self.leave_watch();
-        match report {
+        match self.next_report() {
             Ok(Some(BELL)) => return false,
             Ok(Some(token)) => {
                 let claimed = self.claim(token);
@@ -141,16 +156,31 @@ impl<'a> Pool<'a> {
         true
     }
 
-    /// Rest while enough other workers wait for reports.
-    fn join_watch(&self) {
+    /// Wait for a report. When enough other workers do that already, take one that
+    /// is ready instead of resting: a woken worker may still be waiting for a CPU.
+    fn next_report(&self) -> io::Result<Option<u64>> {
+        if !self.join_watch(false) {
+            let ready = self.readiness.look()?;
+            if ready.is_some() { return Ok(ready); }
+            self.join_watch(true);
+        }
+        let report = self.readiness.wait();
+        self.leave_watch();
+        report
+    }
+
+    /// Join the watch. While it is full, rest until called, or return false at once.
+    fn join_watch(&self, may_rest: bool) -> bool {
         let mut watch = self.watch.lock().unwrap();
         if watch.watchers < WATCHERS {
             watch.watchers += 1;
-            return;
+            return true;
         }
+        if !may_rest { return false; }
         watch.resting += 1;
         while watch.called == 0 { watch = self.call.wait(watch).unwrap(); }
         watch.called -= 1;
+        true
     }
 
     /// The last watcher calls a resting worker first, so the next report never
@@ -663,7 +693,7 @@ fn close_reaches_a_resting_worker() {
         // A lost call aborts the test, not the hosted job.
         scope.spawn(|| wait_for_test_flag(&joined));
         let mut workers = Vec::new();
-        for _ in 0..WATCHERS + 1 { workers.push(scope.spawn(|| pool.work())); }
+        for _ in 0..WATCHERS + 1 { workers.push(scope.spawn(|| pool.work(0))); }
         let start = Instant::now();
         loop {
             {
@@ -750,5 +780,50 @@ fn lingering_ends_at_the_time_and_byte_limits() {
             pool.sweep(since.checked_add(budget).unwrap()).unwrap();
         }
         assert!(pool.room.lock().unwrap().lingering.is_empty());
+    }
+}
+
+#[test]
+fn a_worker_looks_for_a_ready_report_before_it_rests() {
+    use crate::server::{requested, wait_for_test_flag};
+    use std::io::Read;
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut client, stream) = requested(&listener);
+    let start = Instant::now();
+    while !readiness::has_bytes(&stream) {
+        assert!(start.elapsed() < Duration::from_secs(5), "the request did not arrive");
+    }
+    let config = ServerConfig::default();
+    let stop = AtomicBool::new(false);
+    let pool = Pool::new(1, Service::Fixed, &config, &stop, 1).unwrap();
+    let served = AtomicBool::new(false);
+    thread::scope(|scope| {
+        // A worker that rests here aborts the test, not the hosted job.
+        scope.spawn(|| wait_for_test_flag(&served));
+        // Every place is taken, but nobody has come to wait yet.
+        for _ in 0..WATCHERS { assert!(pool.join_watch(false)); }
+        pool.admit(stream, Instant::now());
+        assert!(pool.step(&mut Input { bytes: [0; 1024], next: 0, end: 0 }));
+        served.store(true, Ordering::Release);
+    });
+    let mut wire = Vec::new();
+    client.read_to_end(&mut wire).unwrap();
+    assert!(wire.starts_with(b"HTTP/1.0 200 OK\r\n"));
+    let watch = pool.watch.lock().unwrap();
+    assert!(watch.watchers == WATCHERS && watch.resting == 0 && watch.called == 0);
+}
+
+#[test]
+fn workers_take_turns_only_while_more_are_busy_than_cpus() {
+    let config = ServerConfig::default();
+    let stop = AtomicBool::new(false);
+    let pool = Pool::new(1, Service::Fixed, &config, &stop, 1).unwrap();
+    // Eight workers on four CPUs.
+    for (watchers, resting, crowded) in [(0, 0, true), (2, 1, true), (2, 2, false), (1, 7, false)] {
+        *pool.watch.lock().unwrap() = Watch { watchers, resting, called: 0 };
+        assert_eq!(pool.is_crowded(4), crowded);
+        // With a CPU for every worker nobody takes turns.
+        assert!(!pool.is_crowded(0));
     }
 }

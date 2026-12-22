@@ -228,9 +228,14 @@ fn concurrent<F: FnMut() -> io::Result<(TcpStream, SocketAddr)>, P: FnMut() -> i
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let pool = Pool::new(limits.workers + limits.queue_capacity, Service::Compiled(router), config, stop, max_requests)?;
+    // Workers beyond the number of CPUs take turns. Without a count nobody does.
+    let spare = match thread::available_parallelism() {
+        Ok(cpus) => limits.workers.saturating_sub(cpus.get()),
+        Err(_) => 0,
+    };
     thread::scope(|scope| {
         for _ in 0..limits.workers {
-            if let Err(error) = thread::Builder::new().spawn_scoped(scope, || pool.work()) {
+            if let Err(error) = thread::Builder::new().spawn_scoped(scope, || pool.work(spare)) {
                 pool.close();
                 return Err(error);
             }
